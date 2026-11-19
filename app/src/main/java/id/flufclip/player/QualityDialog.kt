@@ -182,7 +182,7 @@ internal fun qualityOptions(info: StreamInfo, embeddedKey: String? = null): List
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun QualityDialog(info: StreamInfo, selected: VideoStream?, selectedAudio: AudioStream?, selectedSubtitle: SubtitlesStream?, autoplay: Boolean, maxHeight: Int, player: ExoPlayer, initialPage: String, fullscreen: Boolean, qualityMode: String,
     useManifestAudio: Boolean, onAudioPreference: (AudioPreference) -> Unit, onSelectManifestAudio: (Tracks.Group, List<Int>) -> Unit, onSelectEmbedded: (AudioTrackMetadata) -> Unit,
-    onQualityMode: (String) -> Unit, onLock: () -> Unit, onMaxHeight: (Int) -> Unit, onAutoplay: (Boolean) -> Unit, onSubtitle: (SubtitlesStream?) -> Unit, onDismiss: () -> Unit, onSelect: (VideoStream?) -> Unit, onSelectAudio: (AudioStream) -> Unit) {
+    onQualityMode: (String) -> Unit, onLock: () -> Unit, onMaxHeight: (Int) -> Unit, onAutoplay: (Boolean) -> Unit, onSubtitle: (SubtitlesStream?) -> Unit, onDismiss: () -> Unit, onSelect: (VideoStream?) -> Unit, onSelectAudio: (AudioStream) -> Unit, forceBottomSheet: Boolean = false) {
     val currentEmbedded = VideoRepository.embeddedAudio(info, selected)
     val embeddedChoices = remember(info) { VideoRepository.embeddedAudio(info).distinctBy { it.metadata.id } }
     val options = remember(info, currentEmbedded?.id, PlayerSettings.audioPreference) { qualityOptions(info, currentEmbedded?.id) }
@@ -215,7 +215,7 @@ internal fun qualityOptions(info: StreamInfo, embeddedKey: String? = null): List
     val configuration = LocalConfiguration.current
     val listHeight = (configuration.screenHeightDp - 140).coerceIn(120, 380).dp
     val wide = configuration.screenWidthDp >= 840 || (configuration.screenWidthDp >= 600 && configuration.screenWidthDp > configuration.screenHeightDp)
-    if (wide && page == "menu") {
+    if (wide && !forceBottomSheet && page == "menu") {
         val density = LocalDensity.current
         val screenWidth = configuration.screenWidthDp.dp
         val playerWidth = if (fullscreen) screenWidth else wideWatchPlayerWidth(screenWidth)

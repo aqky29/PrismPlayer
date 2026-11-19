@@ -25,6 +25,7 @@ internal data class DualTabSlotState(
     val loading: Boolean = false,
     val error: String? = null,
     val muted: Boolean = false,
+    val locked: Boolean = false,
 )
 
 /**
@@ -43,11 +44,24 @@ internal class DualTabModel(initialAudioPolicy: String = "focus") {
         private set
     var audioPolicy by mutableStateOf(if (initialAudioPolicy == "mix") "mix" else "focus")
         private set
+    var fullscreenSlot by mutableStateOf<Int?>(null)
+        private set
 
     fun slotOf(slotId: Int): DualTabSlotState = if (slotId == 2) slot2 else slot1
 
     fun updateSlot(slotId: Int, transform: (DualTabSlotState) -> DualTabSlotState) {
         if (slotId == 2) slot2 = transform(slot2) else slot1 = transform(slot1)
+    }
+
+    fun setLocked(slotId: Int, locked: Boolean) {
+        updateSlot(slotId) { it.copy(locked = locked) }
+    }
+
+    fun updateFullscreenSlot(slotId: Int?) {
+        fullscreenSlot = when (slotId) {
+            1, 2 -> slotId
+            else -> null
+        }
     }
 
     fun focusSlot(slotId: Int) {
@@ -93,6 +107,7 @@ internal class DualTabModel(initialAudioPolicy: String = "focus") {
         focusedSlot = 1
         pickingSlot = null
         swappedDisplay = false
+        fullscreenSlot = null
     }
 }
 
@@ -181,7 +196,7 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
         val targetSlot = if (slotId == 2) 2 else 1
         if (targetSlot == 1) slot1Job?.cancel() else slot2Job?.cancel()
         model.updateSlot(targetSlot) {
-            it.copy(item = item, loading = true, error = null)
+            it.copy(item = item, loading = true, error = null, locked = false)
         }
         val job = scope.launch {
             try {
@@ -262,8 +277,40 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
         }.getOrDefault(false)
     }
 
+    fun retrySlot(
+        slotId: Int,
+        context: Context,
+        scope: CoroutineScope,
+        maxVideoHeight: Int,
+        primary: ExoPlayer,
+        secondaryProvider: () -> ExoPlayer,
+        resumeMs: Long = 0L,
+    ) {
+        val targetSlot = if (slotId == 2) 2 else 1
+        val item = slotItemOf(model.slotOf(targetSlot)) ?: return
+        VideoRepository.evict(item.url)
+        loadIntoSlot(
+            slotId = targetSlot,
+            item = item,
+            context = context,
+            scope = scope,
+            maxVideoHeight = maxVideoHeight,
+            primary = primary,
+            secondaryProvider = secondaryProvider,
+            resumeMs = resumeMs,
+            autoPlay = true,
+        )
+    }
+
     fun saveSlot1BeforeShorts(positionMs: Long) {
-        val currentItem = model.slot1.item ?: model.slot1.info?.let { info ->
+        slotItemOf(model.slot1)?.let { currentItem ->
+            shortsBackup = DualShortsBackup(currentItem, positionMs.coerceAtLeast(0L))
+        }
+        PlaybackSessionHost.currentSecondaryPlayer()?.pause()
+    }
+
+    private fun slotItemOf(slot: DualTabSlotState): StreamInfoItem? =
+        slot.item ?: slot.info?.let { info ->
             StreamInfoItem(
                 ServiceList.YouTube.serviceId,
                 info.url,
@@ -275,11 +322,6 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
                 thumbnails = info.thumbnails
             }
         }
-        if (currentItem != null) {
-            shortsBackup = DualShortsBackup(currentItem, positionMs.coerceAtLeast(0L))
-        }
-        PlaybackSessionHost.currentSecondaryPlayer()?.pause()
-    }
 
     fun hasSavedSlot1ForShorts(): Boolean = shortsBackup != null
 

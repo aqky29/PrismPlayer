@@ -3,22 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FlufPlay — Dual Tab Mode Prototype (Mobile & Tablet Landscape)</title>
+  <title>FlufPlay — Dual Watch Screen Prototype (2 Full YT Watch Screens)</title>
   <style>
     :root {
       --bg: #0f0f0f;
       --surface: #272727;
       --surface-elevated: #212121;
       --surface-card: #181818;
-      --watch-action: #343434;
-      --border: #303030;
-      --hairline: #616161;
+      --watch-action: #272727;
+      --border: #272727;
+      --hairline: #383838;
       --text: #f1f1f1;
       --text-sec: #aaaaaa;
-      --text-muted: #888888;
+      --text-muted: #717171;
       --accent: #ff0033;
+      --played-red: #ff0000;
       --blue: #3ea6ff;
-      --green: #34c77b;
+      --green: #2ba640;
       --tab1: #3ea6ff;
       --tab2: #34c77b;
     }
@@ -31,30 +32,43 @@
     }
 
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #070709;
       color: var(--text);
       min-height: 100vh;
       display: flex;
       flex-direction: column;
       align-items: center;
-      padding: 16px;
-      gap: 14px;
+      padding: 14px;
+      gap: 12px;
+    }
+
+    /* Custom Scrollbars */
+    ::-webkit-scrollbar {
+      width: 4px;
+      height: 4px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.22);
+      border-radius: 999px;
     }
 
     /* Outer Prototype Control Bar */
     .sim-toolbar {
       width: 100%;
-      max-width: 1120px;
+      max-width: 1180px;
       background: #141418;
       border: 1px solid #2b2b33;
-      border-radius: 16px;
-      padding: 12px 16px;
+      border-radius: 14px;
+      padding: 10px 14px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
     }
 
     .sim-brand {
@@ -64,7 +78,7 @@
     }
 
     .sim-brand h1 {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 700;
       color: #fff;
       display: flex;
@@ -73,7 +87,7 @@
     }
 
     .sim-brand p {
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--text-sec);
     }
 
@@ -97,9 +111,9 @@
       border: none;
       background: transparent;
       color: var(--text-sec);
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
-      padding: 6px 11px;
+      padding: 5px 10px;
       border-radius: 7px;
       cursor: pointer;
       transition: 0.15s ease;
@@ -110,23 +124,13 @@
       color: #fff;
     }
 
-    .ram-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 12px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      background: rgba(52, 199, 123, 0.12);
-      border: 1px solid rgba(52, 199, 123, 0.35);
-      color: #6dd58c;
-    }
-
-    .ram-pill.warn {
-      background: rgba(62, 166, 255, 0.12);
-      border-color: rgba(62, 166, 255, 0.35);
-      color: #7cc4ff;
+    .beta-tag {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(62, 166, 255, 0.2);
+      color: #8fd0ff;
     }
 
     /* Device Frame */
@@ -141,30 +145,30 @@
     .device-frame {
       background: var(--bg);
       border: 6px solid #222228;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78);
       overflow: hidden;
       display: flex;
       flex-direction: column;
       position: relative;
-      transition: width 0.25s ease, height 0.25s ease, border-radius 0.25s ease;
+      transition: width 0.22s ease, height 0.22s ease, border-radius 0.22s ease;
     }
 
     .device-frame.mobile {
-      width: 390px;
-      height: 780px;
+      width: 400px;
+      height: 820px;
       border-radius: 34px;
     }
 
     .device-frame.tablet {
       width: 100%;
-      max-width: 1060px;
-      height: 650px;
+      max-width: 1140px;
+      height: 700px;
       border-radius: 24px;
     }
 
     /* Android Status Bar */
     .status-bar {
-      height: 26px;
+      height: 24px;
       padding: 0 16px;
       display: flex;
       align-items: center;
@@ -174,6 +178,7 @@
       color: var(--text-sec);
       background: var(--bg);
       flex-shrink: 0;
+      border-bottom: 1px solid #181818;
     }
 
     /* App Shell Layout */
@@ -195,13 +200,13 @@
     /* Tablet Navigation Rail */
     .nav-rail {
       display: none;
-      width: 72px;
-      background: #121212;
-      border-right: 1px solid #232323;
+      width: 68px;
+      background: #0f0f0f;
+      border-right: 1px solid #222;
       flex-direction: column;
       align-items: center;
-      padding: 12px 6px;
-      gap: 10px;
+      padding: 10px 4px;
+      gap: 8px;
       flex-shrink: 0;
     }
 
@@ -210,13 +215,13 @@
     }
 
     .rail-item {
-      width: 58px;
+      width: 56px;
       padding: 8px 4px;
       border-radius: 12px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       font-size: 10px;
       color: var(--text-sec);
       cursor: pointer;
@@ -235,15 +240,10 @@
       color: var(--blue);
     }
 
-    .rail-item.dual-nav.active {
-      background: rgba(62, 166, 255, 0.16);
-      color: #fff;
-    }
-
     /* Mobile Bottom Bar */
     .bottom-nav {
-      height: 58px;
-      background: #121212;
+      height: 52px;
+      background: #0f0f0f;
       border-top: 1px solid #242424;
       display: flex;
       align-items: center;
@@ -263,10 +263,10 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 3px;
+      gap: 2px;
       font-size: 10px;
       cursor: pointer;
-      padding: 6px 10px;
+      padding: 4px 10px;
       position: relative;
     }
 
@@ -277,13 +277,13 @@
 
     .nav-badge {
       position: absolute;
-      top: 2px;
-      right: 6px;
+      top: 0px;
+      right: 4px;
       background: var(--blue);
       color: #08131d;
       font-size: 9px;
       font-weight: 800;
-      padding: 1px 5px;
+      padding: 1px 4px;
       border-radius: 999px;
     }
 
@@ -298,9 +298,9 @@
       background: var(--bg);
     }
 
-    /* Top Bar */
+    /* Top Bar (hidden on Watch/Dual Watch for full screen space like YT app) */
     .top-bar {
-      height: 50px;
+      height: 46px;
       padding: 0 14px;
       display: flex;
       align-items: center;
@@ -310,30 +310,34 @@
       flex-shrink: 0;
     }
 
+    .top-bar.hidden {
+      display: none;
+    }
+
     .brand-logo {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       font-weight: 800;
-      font-size: 17px;
+      font-size: 16px;
       letter-spacing: -0.3px;
     }
 
     .logo-badge {
-      width: 30px;
-      height: 21px;
+      width: 28px;
+      height: 20px;
       border-radius: 6px;
       background: var(--accent);
       display: grid;
       place-items: center;
       color: #fff;
-      font-size: 11px;
+      font-size: 10px;
     }
 
     .mode-chip {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       padding: 4px 10px;
       border-radius: 999px;
       background: rgba(62, 166, 255, 0.14);
@@ -344,28 +348,11 @@
       cursor: pointer;
     }
 
-    .icon-btn {
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      border: none;
-      background: transparent;
-      color: var(--text);
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      font-size: 15px;
-    }
-
-    .icon-btn:hover {
-      background: var(--surface);
-    }
-
-    /* Dual Mode Browser-like Target Strip (shown when Dual Mode ON & browsing) */
+    /* Dual Target Strip when browsing Home/Me */
     .dual-strip {
-      background: #171b22;
+      background: #161920;
       border-bottom: 1px solid #263140;
-      padding: 7px 12px;
+      padding: 6px 12px;
       display: none;
       align-items: center;
       justify-content: space-between;
@@ -389,7 +376,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 5px 10px;
+      padding: 4px 10px;
       border-radius: 999px;
       border: 1px solid #353b45;
       background: #20242c;
@@ -418,7 +405,6 @@
       border-radius: 50%;
       flex-shrink: 0;
     }
-
     .dot.t1 { background: var(--tab1); }
     .dot.t2 { background: var(--tab2); }
 
@@ -434,13 +420,13 @@
       color: #07131e;
       font-size: 11px;
       font-weight: 700;
-      padding: 6px 10px;
+      padding: 5px 10px;
       border-radius: 999px;
       cursor: pointer;
       flex-shrink: 0;
     }
 
-    /* Scrollable Views */
+    /* Screens */
     .screen {
       flex: 1;
       overflow-y: auto;
@@ -475,10 +461,11 @@
       border-radius: 8px;
       white-space: nowrap;
       border: none;
+      cursor: pointer;
     }
 
     .chip.active {
-      background: #fff;
+      background: #f1f1f1;
       color: #0f0f0f;
     }
 
@@ -486,7 +473,7 @@
       padding: 4px 14px 20px;
       display: grid;
       grid-template-columns: 1fr;
-      gap: 14px;
+      gap: 16px;
     }
 
     .device-frame.tablet .feed-grid {
@@ -523,7 +510,7 @@
       position: absolute;
       right: 8px;
       bottom: 8px;
-      background: rgba(0, 0, 0, 0.8);
+      background: rgba(0, 0, 0, 0.82);
       color: #fff;
       font-size: 10px;
       font-weight: 700;
@@ -538,7 +525,7 @@
       font-size: 10px;
       font-weight: 800;
       padding: 2px 7px;
-      border-radius: 6px;
+      border-radius: 5px;
       color: #07121b;
     }
 
@@ -555,9 +542,10 @@
       background: var(--surface);
       display: grid;
       place-items: center;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 700;
       flex-shrink: 0;
+      color: #fff;
     }
 
     .card-title {
@@ -573,7 +561,7 @@
       margin-top: 2px;
     }
 
-    /* Me / Profile Screen (mirrors LibraryTab.kt) */
+    /* Me / Profile Screen */
     .me-wrap {
       padding: 14px 16px 28px;
       display: flex;
@@ -593,49 +581,19 @@
     }
 
     .profile-avatar {
-      width: 66px;
-      height: 66px;
+      width: 60px;
+      height: 60px;
       border-radius: 50%;
       background: var(--surface-elevated);
       border: 1px solid rgba(255, 255, 255, 0.12);
       display: grid;
       place-items: center;
-      font-size: 24px;
+      font-size: 22px;
       font-weight: 700;
-      color: var(--text-sec);
+      color: var(--text);
       flex-shrink: 0;
     }
 
-    .profile-name {
-      font-size: 22px;
-      font-weight: 700;
-    }
-
-    .profile-sub {
-      font-size: 12px;
-      color: var(--text-sec);
-      margin-top: 3px;
-    }
-
-    .action-chips {
-      display: flex;
-      gap: 8px;
-      overflow-x: auto;
-    }
-
-    .yt-pill {
-      background: var(--surface);
-      color: var(--text);
-      border: none;
-      border-radius: 999px;
-      padding: 7px 12px;
-      font-size: 12px;
-      font-weight: 600;
-      white-space: nowrap;
-      cursor: pointer;
-    }
-
-    /* Dual Mode Settings Card inside Me/Profile */
     .mode-card {
       background: #181a1f;
       border: 1px solid #2e333d;
@@ -648,7 +606,7 @@
 
     .mode-card.enabled {
       border-color: rgba(62, 166, 255, 0.55);
-      background: linear-gradient(180deg, rgba(62, 166, 255, 0.12), rgba(24, 26, 31, 0.95));
+      background: linear-gradient(180deg, rgba(62, 166, 255, 0.1), rgba(24, 26, 31, 0.96));
     }
 
     .mode-card-head {
@@ -658,34 +616,9 @@
       gap: 12px;
     }
 
-    .mode-title {
-      font-size: 15px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .beta-tag {
-      font-size: 10px;
-      font-weight: 800;
-      padding: 2px 6px;
-      border-radius: 6px;
-      background: rgba(52, 199, 123, 0.18);
-      color: var(--green);
-    }
-
-    .mode-desc {
-      font-size: 12px;
-      color: var(--text-sec);
-      line-height: 1.4;
-      margin-top: 3px;
-    }
-
-    /* Switch */
     .switch {
-      width: 48px;
-      height: 28px;
+      width: 46px;
+      height: 26px;
       border-radius: 999px;
       background: #3d3d45;
       position: relative;
@@ -700,8 +633,8 @@
     }
 
     .switch-knob {
-      width: 22px;
-      height: 22px;
+      width: 20px;
+      height: 20px;
       border-radius: 50%;
       background: #fff;
       position: absolute;
@@ -752,13 +685,8 @@
       background: var(--blue);
       color: #06131e;
       font-weight: 700;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
-    }
-
-    .section-title {
-      font-size: 17px;
-      font-weight: 700;
     }
 
     .history-row {
@@ -768,202 +696,155 @@
     }
 
     .history-card {
-      width: 146px;
+      width: 144px;
       flex-shrink: 0;
     }
 
-    /* Single Watch View (when Dual Mode OFF) */
-    .single-watch {
-      display: flex;
-      flex-direction: column;
-      height: 100%;
-    }
+    /* ============================================================================
+       YOUTUBE WATCH SCREEN COMPONENT (REUSED FOR SINGLE & DUAL SPLIT)
+       ============================================================================ */
 
-    .device-frame.tablet .single-watch {
-      flex-direction: row;
-    }
-
-    .single-player-col {
+    /* Dual Split Container:
+       - Mobile Portrait: 2 full Watch Screens stacked 50% / 50% vertically
+       - Tablet Landscape: 2 full Watch Screens side-by-side 50% / 50% horizontally
+    */
+    .dual-split-root {
       flex: 1;
+      min-height: 0;
       display: flex;
       flex-direction: column;
+      background: var(--bg);
     }
 
-    .single-side-col {
-      padding: 12px 14px;
-      overflow-y: auto;
-    }
-
-    .device-frame.tablet .single-side-col {
-      width: 340px;
-      border-left: 1px solid #242424;
-    }
-
-    /* Dual Watch View — THE CORE PROTOTYPE */
-    .dual-workspace-bar {
+    .dual-top-mini-bar {
+      height: 34px;
       background: #14161b;
-      border-bottom: 1px solid #272b34;
-      padding: 6px 12px;
+      border-bottom: 1px solid #272727;
+      padding: 0 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
       flex-shrink: 0;
     }
 
-    .ws-left, .ws-right {
+    .dual-bar-left, .dual-bar-right {
       display: flex;
       align-items: center;
       gap: 6px;
     }
 
-    .mini-ctrl-btn {
+    .bar-chip {
       border: 1px solid #343844;
       background: #22252d;
       color: var(--text);
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
-      padding: 5px 9px;
-      border-radius: 8px;
+      padding: 3px 8px;
+      border-radius: 7px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
     }
 
-    .mini-ctrl-btn.active {
+    .bar-chip.active {
       border-color: var(--blue);
-      background: rgba(62, 166, 255, 0.16);
+      background: rgba(62, 166, 255, 0.18);
       color: #fff;
     }
 
-    /* Dual Container: Portrait Stacked vs Tablet Landscape Side-by-Side */
-    .dual-stage {
+    .dual-screens-grid {
       flex: 1;
       min-height: 0;
       display: flex;
-      flex-direction: column;
       overflow: hidden;
     }
 
-    /* MOBILE PORTRAIT: 2 stacked players on top + focused detail panel on bottom */
-    .device-frame.mobile .dual-players-wrap {
+    .device-frame.mobile .dual-screens-grid {
+      flex-direction: column;
+    }
+
+    .device-frame.tablet .dual-screens-grid {
+      flex-direction: row;
+    }
+
+    /* Individual Watch Screen Instance (Pane) */
+    .yt-watch-pane {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 6px 8px;
-      background: #0a0a0c;
-      border-bottom: 1px solid #262626;
+      background: var(--bg);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .device-frame.mobile .yt-watch-pane + .yt-watch-pane {
+      border-top: 2px solid #2b2b33;
+    }
+
+    .device-frame.tablet .yt-watch-pane + .yt-watch-pane {
+      border-left: 2px solid #2b2b33;
+    }
+
+    /* Fullscreen override for a single pane inside the device */
+    .yt-watch-pane.pane-fullscreen {
+      position: absolute !important;
+      inset: 0 !important;
+      z-index: 45 !important;
+      border: none !important;
+    }
+
+    /* Focus indicator line at top of pane */
+    .pane-focus-line {
+      height: 2px;
+      width: 100%;
+      background: transparent;
       flex-shrink: 0;
     }
-
-    .device-frame.mobile .dual-slot {
-      display: flex;
-      flex-direction: column;
-      border-radius: 10px;
-      overflow: hidden;
-      border: 1.5px solid #272727;
-      background: #141414;
+    .yt-watch-pane.focused-t1 .pane-focus-line {
+      background: var(--tab1);
+    }
+    .yt-watch-pane.focused-t2 .pane-focus-line {
+      background: var(--tab2);
     }
 
-    .device-frame.mobile .dual-slot.focused.t1 { border-color: var(--tab1); }
-    .device-frame.mobile .dual-slot.focused.t2 { border-color: var(--tab2); }
-
-    .device-frame.mobile .slot-detail-in-col {
-      display: none;
-    }
-
-    .device-frame.mobile .mobile-focus-drawer {
-      flex: 1;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-
-    /* TABLET LANDSCAPE: Side-by-side 2 columns, each column has its own video + info/related */
-    .device-frame.tablet .dual-players-wrap {
-      flex: 1;
-      min-height: 0;
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      padding: 12px;
-      overflow: hidden;
-    }
-
-    .device-frame.tablet .dual-slot {
-      display: flex;
-      flex-direction: column;
-      border-radius: 14px;
-      overflow: hidden;
-      border: 1.5px solid #292929;
-      background: #141414;
-      min-height: 0;
-    }
-
-    .device-frame.tablet .dual-slot.focused.t1 { border-color: var(--tab1); }
-    .device-frame.tablet .dual-slot.focused.t2 { border-color: var(--tab2); }
-
-    .device-frame.tablet .slot-detail-in-col {
-      flex: 1;
-      overflow-y: auto;
-      padding: 10px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .device-frame.tablet .mobile-focus-drawer {
-      display: none;
-    }
-
-    /* Slot Header Bar */
-    .slot-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 5px 8px;
-      background: #1b1d22;
-      font-size: 11px;
-    }
-
-    .slot-badge {
-      font-weight: 800;
-      font-size: 10px;
-      padding: 2px 6px;
-      border-radius: 5px;
-      color: #06131c;
-      flex-shrink: 0;
-    }
-
-    .slot-badge.t1 { background: var(--tab1); }
-    .slot-badge.t2 { background: var(--tab2); }
-
-    .slot-header-title {
-      flex: 1;
-      font-weight: 600;
-      color: var(--text);
-    }
-
-    /* Video Viewport inside Slot */
-    .video-viewport {
+    /* VIDEO PLAYER BOX (Matches PlayerControlsOverlay.kt) */
+    .yt-player-box {
       position: relative;
       width: 100%;
-      aspect-ratio: 16 / 9;
       background: #000;
+      flex-shrink: 0;
       overflow: hidden;
-      cursor: pointer;
+      user-select: none;
     }
 
-    /* Compact height on mobile portrait so 2 videos + bottom panel all fit cleanly */
-    .device-frame.mobile .video-viewport {
-      aspect-ratio: auto;
-      height: 148px;
+    /* Aspect/Height rules so both player & watch details are comfortable */
+    .single-mode-pane .yt-player-box {
+      aspect-ratio: 16 / 9;
+      max-height: 240px;
     }
 
-    .video-canvas {
+    .device-frame.mobile .dual-screens-grid .yt-player-box {
+      height: 152px;
+    }
+
+    .device-frame.tablet .dual-screens-grid .yt-player-box {
+      aspect-ratio: 16 / 9;
+      max-height: 245px;
+    }
+
+    .yt-watch-pane.pane-fullscreen .yt-player-box {
+      height: 100% !important;
+      max-height: none !important;
+      aspect-ratio: auto !important;
+      flex: 1;
+    }
+
+    /* Simulated Video Surface */
+    .yt-video-surface {
       width: 100%;
       height: 100%;
       display: flex;
@@ -971,29 +852,30 @@
       align-items: center;
       justify-content: center;
       position: relative;
-      padding: 10px;
+      padding: 12px;
       text-align: center;
+      cursor: pointer;
     }
 
     .wave-bars {
       display: flex;
       align-items: flex-end;
       gap: 4px;
-      height: 26px;
-      margin-bottom: 6px;
+      height: 22px;
+      margin-bottom: 4px;
     }
 
     .wave-bar {
-      width: 4px;
+      width: 3.5px;
       border-radius: 2px;
-      background: rgba(255, 255, 255, 0.85);
+      background: rgba(255, 255, 255, 0.88);
       animation: bounce 0.8s infinite ease-in-out;
     }
 
     .paused .wave-bar {
       animation-play-state: paused;
-      height: 6px !important;
-      opacity: 0.45;
+      height: 5px !important;
+      opacity: 0.4;
     }
 
     .wave-bar:nth-child(2) { animation-delay: 0.15s; }
@@ -1002,108 +884,735 @@
     .wave-bar:nth-child(5) { animation-delay: 0.2s; }
 
     @keyframes bounce {
-      0%, 100% { height: 6px; }
-      50% { height: 24px; }
+      0%, 100% { height: 5px; }
+      50% { height: 22px; }
     }
 
-    .video-overlay-controls {
+    /* Active Quality & Speed HUD Badge on Video Surface */
+    .surface-status-Hud {
+      font-size: 10.5px;
+      color: rgba(255, 255, 255, 0.78);
+      margin-top: 3px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(0, 0, 0, 0.45);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    /* Subtitle / Caption Overlay */
+    .yt-caption-box {
       position: absolute;
-      inset: auto 0 0 0;
-      background: linear-gradient(transparent, rgba(0, 0, 0, 0.86));
-      padding: 14px 10px 6px;
+      bottom: 34px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      pointer-events: none;
+      white-space: nowrap;
+      max-width: 90%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      z-index: 4;
+    }
+
+    /* Double-Tap Seek Ripple Indicator */
+    .seek-ripple {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 42%;
+      background: rgba(255, 255, 255, 0.18);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+      z-index: 8;
+    }
+
+    .seek-ripple.left {
+      left: 0;
+      border-top-right-radius: 120px;
+      border-bottom-right-radius: 120px;
+    }
+
+    .seek-ripple.right {
+      right: 0;
+      border-top-left-radius: 120px;
+      border-bottom-left-radius: 120px;
+    }
+
+    .seek-ripple.show {
+      opacity: 1;
+    }
+
+    /* PlayerControlsOverlay (Matches PlayerControls.kt) */
+    .yt-controls-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.42);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 1;
+      transition: opacity 0.18s ease;
+      z-index: 5;
+    }
+
+    .yt-controls-overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Top Control Row inside Player */
+    .yt-ctrl-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      background: linear-gradient(180deg, rgba(0,0,0,0.65), transparent);
+      gap: 4px;
+    }
+
+    .yt-ctrl-top-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .yt-ctrl-top-right {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .player-icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 13px;
+      position: relative;
+    }
+
+    .player-icon-btn:hover {
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    .tab-pill-badge {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #06131c;
+      flex-shrink: 0;
+    }
+    .tab-pill-badge.t1 { background: var(--tab1); }
+    .tab-pill-badge.t2 { background: var(--tab2); }
+
+    /* Autoplay Toggle Pill inside Player Top Bar */
+    .autoplay-switch {
+      width: 34px;
+      height: 18px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.28);
+      position: relative;
+      border: none;
+      cursor: pointer;
+      margin: 0 3px;
+    }
+
+    .autoplay-knob {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #fff;
+      color: #000;
+      font-size: 8px;
+      display: grid;
+      place-items: center;
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      transition: 0.15s ease;
+    }
+
+    .autoplay-switch.on .autoplay-knob {
+      left: 18px;
+    }
+
+    .cc-btn-badge {
+      font-size: 10px;
+      font-weight: 800;
+      border: 1.5px solid rgba(255, 255, 255, 0.75);
+      border-radius: 3px;
+      padding: 0px 3px;
+      line-height: 1.1;
+    }
+
+    .cc-btn-badge.on {
+      background: #fff;
+      color: #000;
+      border-color: #fff;
+    }
+
+    .res-badge-btn {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(0, 0, 0, 0.5);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+
+    /* Center Play / Pause / Prev / Next Controls */
+    .yt-ctrl-center {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 22px;
+      pointer-events: none;
+    }
+
+    .center-circle-btn {
+      pointer-events: auto;
+      border: none;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.48);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+
+    .center-circle-btn:active {
+      transform: scale(0.92);
+    }
+
+    .center-circle-btn.sm {
+      width: 34px;
+      height: 34px;
+      font-size: 13px;
+    }
+
+    .center-circle-btn.lg {
+      width: 46px;
+      height: 46px;
+      font-size: 18px;
+    }
+
+    /* Bottom Time Pill, Chapter, Audio & Fullscreen Row */
+    .yt-ctrl-bottom {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 0 8px 6px;
+      background: linear-gradient(0deg, rgba(0,0,0,0.72), transparent);
+    }
+
+    .yt-bottom-meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .time-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(0, 0, 0, 0.38);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      color: #fff;
+    }
+
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    .chapter-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(0, 0, 0, 0.38);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      color: #fff;
+      cursor: pointer;
+      max-width: 150px;
+    }
+
+    /* Red Interactive TimeBar */
+    .yt-timebar-wrap {
+      width: 100%;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .yt-timebar-track {
+      width: 100%;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.28);
+      border-radius: 99px;
+      position: relative;
+    }
+
+    .yt-timebar-wrap:hover .yt-timebar-track {
+      height: 5px;
+    }
+
+    .yt-timebar-buffered {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: rgba(255, 255, 255, 0.45);
+      border-radius: 99px;
+    }
+
+    .yt-timebar-played {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: var(--played-red);
+      border-radius: 99px;
+    }
+
+    .yt-timebar-thumb {
+      position: absolute;
+      top: 50%;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--played-red);
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 4px rgba(0,0,0,0.6);
+    }
+
+    /* Thin persistent red bar when controls are hidden */
+    .yt-thin-progress {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: rgba(255, 255, 255, 0.2);
+      z-index: 4;
+    }
+
+    .yt-thin-progress-fill {
+      height: 100%;
+      background: var(--played-red);
+    }
+
+    /* Locked Overlay */
+    .yt-lock-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 9;
+    }
+
+    .unlock-pill-btn {
+      border: 1px solid rgba(255,255,255,0.25);
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    /* ============================================================================
+       WATCH DETAILS & UP NEXT BELOW VIDEO (Matches WatchDetails.kt & WatchScreen.kt)
+       ============================================================================ */
+    .yt-watch-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* Description Teaser */
+    .yt-desc-teaser {
+      cursor: pointer;
+      border-radius: 8px;
+      transition: background 0.15s ease;
+    }
+
+    .yt-desc-teaser:hover {
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .yt-video-title {
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--text);
+    }
+
+    .yt-video-submeta {
+      font-size: 11px;
+      color: var(--text-sec);
+      margin-top: 3px;
+    }
+
+    .yt-video-submeta b {
+      color: var(--text);
+    }
+
+    /* Channel + Subscribe Row */
+    .yt-channel-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .yt-channel-info {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+      cursor: pointer;
+    }
+
+    .yt-channel-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .yt-channel-subs {
+      font-size: 11px;
+      color: var(--text-sec);
+    }
+
+    .yt-sub-btn {
+      border: none;
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      background: #f1f1f1;
+      color: #0f0f0f;
+      flex-shrink: 0;
+      transition: 0.15s ease;
+    }
+
+    .yt-sub-btn.subscribed {
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    /* Action Chips Row (Like/Dislike, Share, Download, Save, More) */
+    .yt-actions-scroll {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .yt-action-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--watch-action);
+      color: var(--text);
+      border: none;
+      border-radius: 999px;
+      padding: 6px 11px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .yt-action-pill.active {
+      background: rgba(255, 255, 255, 0.22);
+      color: #fff;
+    }
+
+    .like-split-pill {
+      display: inline-flex;
+      align-items: center;
+      background: var(--watch-action);
+      border-radius: 999px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .like-half {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      padding: 6px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .like-half.active {
+      background: rgba(255, 255, 255, 0.2);
+      color: #fff;
+    }
+
+    .like-divider {
+      width: 1px;
+      height: 16px;
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    /* Comments / Live Chat Teaser Card */
+    .yt-comments-teaser {
+      background: var(--surface-elevated);
+      border-radius: 12px;
+      padding: 9px 11px;
+      cursor: pointer;
       display: flex;
       flex-direction: column;
       gap: 5px;
     }
 
-    .progress-track {
-      width: 100%;
-      height: 3px;
-      background: rgba(255, 255, 255, 0.25);
-      border-radius: 99px;
+    .yt-comments-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .yt-comments-preview {
+      font-size: 11.5px;
+      color: var(--text-sec);
+      line-height: 1.35;
+    }
+
+    /* Up Next / Recommendations inside Each Watch Pane */
+    .yt-upnext-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 2px;
+    }
+
+    .yt-upnext-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .yt-related-item {
+      display: flex;
+      gap: 10px;
+      cursor: pointer;
+      align-items: flex-start;
+      padding: 4px 0;
+    }
+
+    .yt-related-thumb {
+      width: 118px;
+      aspect-ratio: 16 / 9;
+      border-radius: 8px;
+      background: #1e1e1e;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      position: relative;
+      flex-shrink: 0;
       overflow: hidden;
     }
 
-    .progress-fill {
-      height: 100%;
-      background: var(--accent);
-      width: 30%;
-      transition: width 0.4s linear;
-    }
-
-    .ctrl-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11px;
-    }
-
-    .ctrl-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .pill-mini {
-      border: none;
-      background: rgba(255, 255, 255, 0.16);
-      color: #fff;
-      font-size: 10px;
-      font-weight: 700;
-      padding: 3px 8px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-
-    .pill-mini.muted {
-      background: rgba(255, 0, 51, 0.35);
-      color: #ffd0d8;
-    }
-
-    /* Mobile Bottom Drawer for Focused Tab */
-    .focus-tabs {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 8px 10px;
-      background: #141416;
-      border-bottom: 1px solid #242424;
-      gap: 8px;
-    }
-
-    .focus-body {
+    .yt-related-meta {
       flex: 1;
-      overflow-y: auto;
-      padding: 10px 12px;
+      min-width: 0;
+    }
+
+    .yt-related-name {
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.3;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .yt-related-sub {
+      font-size: 11px;
+      color: var(--text-sec);
+      margin-top: 2px;
+    }
+
+    /* ============================================================================
+       PER-PANE OVERLAY SHEETS: QUALITY/SETTINGS DIALOG & COMMENTS/DESC PANEL
+       ============================================================================ */
+    .pane-sheet-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      justify-content: flex-end;
+      z-index: 30;
     }
 
-    .related-mini {
+    .pane-bottom-sheet {
+      background: #212121;
+      border-top-left-radius: 16px;
+      border-top-right-radius: 16px;
+      max-height: 86%;
       display: flex;
-      gap: 10px;
-      padding: 6px;
-      border-radius: 10px;
-      background: #1b1b1e;
-      cursor: pointer;
-      align-items: center;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.65);
     }
 
-    .related-thumb {
-      width: 92px;
-      height: 52px;
-      border-radius: 7px;
-      display: grid;
-      place-items: center;
-      font-size: 18px;
+    .sheet-handle {
+      width: 36px;
+      height: 4px;
+      border-radius: 2px;
+      background: #717171;
+      margin: 8px auto 4px;
       flex-shrink: 0;
     }
 
-    /* Persistent Dual Mini Bar on Mobile when Dual Mode ON & user is on Home/Subs/Me */
+    .sheet-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 14px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      flex-shrink: 0;
+    }
+
+    .sheet-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sheet-close-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-sec);
+      font-size: 15px;
+      cursor: pointer;
+      padding: 2px 6px;
+    }
+
+    .sheet-body {
+      overflow-y: auto;
+      padding: 4px 0 10px;
+      flex: 1;
+    }
+
+    .settings-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 16px;
+      cursor: pointer;
+      font-size: 12.5px;
+    }
+
+    .settings-row:hover {
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .settings-row-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      color: #fff;
+      font-weight: 500;
+    }
+
+    .settings-row-val {
+      color: var(--text-sec);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .choice-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 16px;
+      cursor: pointer;
+      font-size: 12.5px;
+    }
+
+    .choice-row:hover {
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .choice-check {
+      width: 20px;
+      font-weight: 800;
+      color: var(--blue);
+    }
+
+    /* Persistent Dual Mini Bar when user is on Home / Me */
     .dual-mini-bar {
       display: none;
-      background: #1c1f26;
+      background: #181b22;
       border-top: 1px solid #2f3644;
       padding: 6px 10px;
       align-items: center;
@@ -1121,7 +1630,7 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      background: #252932;
+      background: #232730;
       padding: 5px 8px;
       border-radius: 8px;
       font-size: 11px;
@@ -1131,20 +1640,20 @@
     /* Toast */
     .toast {
       position: absolute;
-      bottom: 72px;
+      bottom: 64px;
       left: 50%;
       transform: translateX(-50%);
       background: #2b2d35;
       color: #fff;
       border: 1px solid #454a57;
-      padding: 8px 14px;
+      padding: 7px 14px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s ease;
-      z-index: 50;
+      z-index: 60;
       white-space: nowrap;
     }
 
@@ -1159,26 +1668,23 @@
   <div class="sim-toolbar">
     <div class="sim-brand">
       <h1>
-        <span>FlufPlay Dual-Tab Prototype</span>
-        <span class="beta-tag" id="simModeBadge">NORMAL MODE</span>
+        <span>FlufPlay — Dual Watch Screen Prototype</span>
+        <span class="beta-tag" id="simModeBadge">DUAL MODE ON (2 WATCH SCREENS)</span>
       </h1>
-      <p>Coba aktifkan mode di tab <b>Me</b>, lalu ubah perangkat antara <b>Android Mobile</b> & <b>Tablet Landscape</b>.</p>
+      <p>Tiap layar di Dual Mode kini adalah <b>Watch Screen YouTube utuh</b>: ketuk video untuk kontrol penuh, klik <b>⚙️ Settings</b> untuk pilih <b>Resolusi (144p–1080p60)</b>, Speed, Audio, CC, Like/Subscribe, Komentar, & Up Next.</p>
     </div>
 
     <div class="sim-controls">
       <div class="seg-group" aria-label="Device switch">
-        <button class="seg-btn active" id="btnMobile" onclick="setDevice('mobile')">Android Mobile</button>
-        <button class="seg-btn" id="btnTablet" onclick="setDevice('tablet')">Tablet Landscape</button>
+        <button class="seg-btn active" id="btnMobile" onclick="setDevice('mobile')">Mobile (Split Atas–Bawah)</button>
+        <button class="seg-btn" id="btnTablet" onclick="setDevice('tablet')">Tablet / Landscape (Split Kiri–Kanan)</button>
       </div>
 
       <div class="seg-group" aria-label="Quick screen jump">
-        <button class="seg-btn" onclick="goScreen('home')">Home</button>
-        <button class="seg-btn" onclick="goScreen('me')">Me / Profile</button>
-        <button class="seg-btn" id="btnJumpWatch" onclick="openActiveWatch()">Watch View</button>
-      </div>
-
-      <div class="ram-pill" id="ramIndicator">
-        <span>RAM ~115 MB (1 ExoPlayer)</span>
+        <button class="seg-btn" id="btnNavDual" onclick="openDualDirect()">Dual Watch (2 Screen)</button>
+        <button class="seg-btn" id="btnNavSingle" onclick="openSingleDirect()">Normal Watch (1 Screen)</button>
+        <button class="seg-btn" id="btnNavHome" onclick="goScreen('home')">Home</button>
+        <button class="seg-btn" id="btnNavMe" onclick="goScreen('me')">Me</button>
       </div>
     </div>
   </div>
@@ -1188,9 +1694,9 @@
     <div class="device-frame mobile" id="deviceFrame">
       <!-- Android Status Bar -->
       <div class="status-bar">
-        <span>06:18</span>
-        <span id="statusModeText">FlufPlay · Normal</span>
-        <span>5G · 92%</span>
+        <span>09:42</span>
+        <span id="statusModeText">FlufPlay · Dual Watch Mode</span>
+        <span>5G · 94%</span>
       </div>
 
       <div class="app-shell">
@@ -1205,44 +1711,43 @@
           <button class="rail-item" data-nav="subs" onclick="showToast('Subscriptions (simulasi)')">
             <span>▤</span><span>Subs</span>
           </button>
-          <button class="rail-item active" data-nav="me" onclick="goScreen('me')">
+          <button class="rail-item" data-nav="me" onclick="goScreen('me')">
             <span>☺</span><span>Me</span>
           </button>
-          <button class="rail-item dual-nav" id="railDualBtn" style="display:none" data-nav="dual" onclick="goScreen('dual')">
+          <button class="rail-item dual-nav" id="railDualBtn" data-nav="dual" onclick="goScreen('dual')">
             <span>⧉</span><span>Dual</span>
           </button>
         </nav>
 
         <!-- Main Area -->
         <div class="main-area">
-          <!-- Top Bar -->
-          <div class="top-bar">
+          <!-- Top Bar (Shown on Home / Me, hidden on Watch / Dual Watch for max viewport) -->
+          <div class="top-bar" id="appTopBar">
             <div class="brand-logo">
               <div class="logo-badge">▶</div>
               <span>FlufPlay</span>
             </div>
 
             <div style="display:flex; align-items:center; gap:6px;">
-              <button class="mode-chip" id="topModeChip" style="display:none" onclick="goScreen('dual')">
-                <span>⧉ Dual Aktif (2 Tab)</span>
+              <button class="mode-chip" id="topModeChip" onclick="goScreen('dual')">
+                <span>⧉ Kembali ke 2 Watch Screen</span>
               </button>
-              <button class="icon-btn" title="Search" onclick="showToast('Search feed siap mengisi slot aktif')">🔍</button>
             </div>
           </div>
 
-          <!-- Dual Target Strip (muncul saat Dual Mode ON dan user sedang browsing di Home / Me) -->
+          <!-- Dual Target Strip (muncul saat Dual Mode ON dan user sedang memilih video di Home / Me) -->
           <div class="dual-strip" id="dualBrowseStrip">
             <div class="dual-strip-tabs">
               <button class="target-pill t1 active" id="targetBtn1" onclick="setBrowseTarget(1)">
                 <span class="dot t1"></span>
-                <span class="truncate" id="targetLabel1">Tab 1: Lo-Fi Beats</span>
+                <span class="truncate" id="targetLabel1">Screen 1</span>
               </button>
               <button class="target-pill t2" id="targetBtn2" onclick="setBrowseTarget(2)">
                 <span class="dot t2"></span>
-                <span class="truncate" id="targetLabel2">Tab 2: Dev Podcast</span>
+                <span class="truncate" id="targetLabel2">Screen 2</span>
               </button>
             </div>
-            <button class="open-dual-btn" onclick="goScreen('dual')">Buka 2 Video ↗</button>
+            <button class="open-dual-btn" onclick="goScreen('dual')">Buka Dual Watch ↗</button>
           </div>
 
           <!-- SCREEN 1: HOME FEED -->
@@ -1250,217 +1755,99 @@
             <div class="chip-row">
               <button class="chip active">All</button>
               <button class="chip">Live</button>
-              <button class="chip">Podcast</button>
-              <button class="chip">Music</button>
               <button class="chip">Gaming</button>
-              <button class="chip">Tech</button>
+              <button class="chip">Music</button>
+              <button class="chip">Podcasts</button>
+              <button class="chip">Android Dev</button>
             </div>
-            <div style="padding: 0 14px 8px; font-size: 11px; color: var(--text-sec);" id="homeHintText">
-              Mode Normal: Tap video untuk menonton 1 video.
-            </div>
+            <div style="padding: 0 14px 8px; font-size: 11.5px; color: var(--text-sec);" id="homeHintText"></div>
             <div class="feed-grid" id="homeFeedGrid"></div>
           </div>
 
-          <!-- SCREEN 2: ME / PROFILE (LibraryTab.kt) -->
-          <div class="screen active" id="screen-me">
+          <!-- SCREEN 2: ME / PROFILE -->
+          <div class="screen" id="screen-me">
             <div class="me-wrap">
               <div class="profile-header">
                 <div class="profile-avatar">F</div>
                 <div>
-                  <div class="profile-name">FlufUser</div>
-                  <div class="profile-sub">@flufclip · View account ›</div>
+                  <div style="font-size:20px; font-weight:700;">FlufUser</div>
+                  <div style="font-size:12px; color:var(--text-sec); margin-top:2px;">@flufclip · View channel ›</div>
                 </div>
               </div>
 
-              <div class="action-chips">
-                <button class="yt-pill" onclick="showToast('Switch account')">Switch account</button>
-                <button class="yt-pill" onclick="showToast('Downloads')">Downloads</button>
-                <button class="yt-pill" onclick="showToast('Watch history')">History</button>
-              </div>
-
-              <!-- DUAL MODE ENTRY POINT DI SCREEN ME/PROFILE -->
-              <div class="mode-card" id="meDualCard">
+              <!-- DUAL MODE SETTINGS CARD -->
+              <div class="mode-card enabled" id="meDualCard">
                 <div class="mode-card-head">
                   <div>
-                    <div class="mode-title">
-                      <span>⧉ Dual Tab Mode (2 Media)</span>
-                      <span class="beta-tag">HEMAT RAM</span>
+                    <div style="font-size:14.5px; font-weight:700; display:flex; align-items:center; gap:8px;">
+                      <span>⧉ Dual Tab Mode (2 Full Watch Screens)</span>
+                      <span class="beta-tag">2x WATCH</span>
                     </div>
-                    <div class="mode-desc">
-                      Ubah tampilan app agar bisa memutar 2 video sekaligus tanpa membebani RAM seperti browser.
+                    <div style="font-size:12px; color:var(--text-sec); margin-top:3px; line-height:1.4;">
+                      Bagi layar menjadi 2 Watch Screen YouTube independen lengkap dengan kontrol player, pilih resolusi per-layar, komentar, dan rekomendasi masing-masing.
                     </div>
                   </div>
-                  <button class="switch" id="dualModeSwitch" onclick="toggleDualMode()" aria-label="Toggle Dual Tab Mode">
+                  <button class="switch on" id="dualModeSwitch" onclick="toggleDualMode()" aria-label="Toggle Dual Tab Mode">
                     <div class="switch-knob"></div>
                   </button>
                 </div>
 
                 <div class="mode-options">
                   <div class="opt-row">
-                    <span>Audio saat 2 video play</span>
-                    <select class="opt-select" id="audioPolicySelect" onchange="applyAudioPolicy()">
-                      <option value="focus">1 Suara Aktif (Auto Mute satunya)</option>
-                      <option value="mix">Mix Kedua Audio Bersamaan</option>
+                    <span>Kebijakan Audio saat 2 video berjalan</span>
+                    <select class="opt-select" id="audioPolicySelect" onchange="applyAudioPolicy(this.value)">
+                      <option value="focus">Focus Audio (Layar aktif bunyi, satunya mute)</option>
+                      <option value="mix">Mix Audio (Kedua layar bunyi bersamaan)</option>
                     </select>
                   </div>
-                  <div class="opt-row">
-                    <span>Batas resolusi Dual Mode</span>
-                    <select class="opt-select" onchange="showToast('Batas resolusi disimpan')">
-                      <option value="720">Max 720p (Direkomendasikan)</option>
-                      <option value="1080">Max 1080p</option>
-                    </select>
-                  </div>
-                  <button class="cta-enter-dual" onclick="goScreen('dual')">Masuk ke Dual Player (2 Video) →</button>
+                  <button class="cta-enter-dual" onclick="goScreen('dual')">Buka Dual Watch Screen (2 Layar) →</button>
                 </div>
               </div>
 
-              <div class="section-title">History ›</div>
+              <div style="font-size:16px; font-weight:700;">History ›</div>
               <div class="history-row" id="meHistoryRow"></div>
             </div>
           </div>
 
-          <!-- SCREEN 3: SINGLE WATCH (Normal Mode) -->
+          <!-- SCREEN 3: SINGLE WATCH (Normal 1-Screen Watch Mode for comparison) -->
           <div class="screen flex-screen" id="screen-single">
-            <div class="single-watch">
-              <div class="single-player-col">
-                <div class="video-viewport" id="singleViewport" onclick="toggleSinglePlay()">
-                  <div class="video-canvas" id="singleCanvas" style="background: linear-gradient(135deg, #1b2838, #0f141c);">
-                    <div class="wave-bars">
-                      <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
-                    </div>
-                    <div style="font-weight:700; font-size:14px;" id="singleCanvasTitle">Lo-Fi Coding Radio 24/7</div>
-                    <div style="font-size:11px; color:#ccc; margin-top:4px;">Mode Normal · 1 ExoPlayer aktif</div>
-                  </div>
-                  <div class="video-overlay-controls">
-                    <div class="progress-track"><div class="progress-fill" id="singleProg"></div></div>
-                    <div class="ctrl-row">
-                      <span id="singleTime">02:14 / LIVE</span>
-                      <div class="ctrl-actions">
-                        <button class="pill-mini" onclick="event.stopPropagation(); goScreen('me')">Aktifkan Dual di Me</button>
-                      </div>
-                    </div>
-                  </div>
+            <div class="yt-watch-pane single-mode-pane" id="singleWatchMount"></div>
+          </div>
+
+          <!-- SCREEN 4: DUAL WATCH MODE (2 Full Watch Screens Split 50:50) -->
+          <div class="screen flex-screen active" id="screen-dual">
+            <div class="dual-split-root">
+              <!-- Compact Dual Workspace Bar -->
+              <div class="dual-top-mini-bar">
+                <div class="dual-bar-left">
+                  <button class="bar-chip" onclick="goScreen('home')" title="Kembali ke beranda">← Feed</button>
+                  <button class="bar-chip" onclick="swapDualSlots()" title="Tukar posisi Screen 1 dan Screen 2">⇅ Swap Layar</button>
+                  <button class="bar-chip" id="dualAudioModeBtn" onclick="cycleAudioPolicy()">🔊 Audio: Focus</button>
                 </div>
-                <div style="padding: 12px 14px;">
-                  <div style="font-size:15px; font-weight:700;" id="singleTitleText">Lo-Fi Coding Radio 24/7</div>
-                  <div style="font-size:12px; color:var(--text-sec); margin-top:4px;" id="singleChannelText">ChilledBeats · 18K watching</div>
+                <div class="dual-bar-right">
+                  <span style="font-size:10.5px; color:var(--text-sec);" id="dualFocusIndicator">Fokus: Screen 1</span>
                 </div>
               </div>
-              <div class="single-side-col">
-                <div style="font-size:13px; font-weight:700; margin-bottom:10px;">Up Next</div>
-                <div id="singleRelatedList" style="display:flex; flex-direction:column; gap:8px;"></div>
+
+              <!-- 2 Full Watch Screens (Top/Bottom on Mobile, Left/Right on Tablet) -->
+              <div class="dual-screens-grid" id="dualScreensGrid">
+                <div class="yt-watch-pane" id="dualPaneMount1"></div>
+                <div class="yt-watch-pane" id="dualPaneMount2"></div>
               </div>
             </div>
           </div>
 
-          <!-- SCREEN 4: DUAL WATCH MODE (2 Video Bersamaan) -->
-          <div class="screen flex-screen" id="screen-dual">
-            <!-- Workspace Toolbar -->
-            <div class="dual-workspace-bar">
-              <div class="ws-left">
-                <button class="mini-ctrl-btn" onclick="swapTabs()" title="Tukar posisi Tab 1 dan Tab 2">⇄ Swap</button>
-                <button class="mini-ctrl-btn" id="audioMixBtn" onclick="cycleAudioMode()">🔊 Focus Audio</button>
-              </div>
-              <div class="ws-right">
-                <button class="mini-ctrl-btn" onclick="goScreen('home')">+ Pilih Video</button>
-                <button class="mini-ctrl-btn" onclick="goScreen('me')">⚙ Mode</button>
-              </div>
-            </div>
-
-            <div class="dual-stage">
-              <div class="dual-players-wrap" id="dualPlayersWrap">
-                <!-- SLOT 1 -->
-                <div class="dual-slot focused t1" id="slotCard1" onclick="focusSlot(1)">
-                  <div class="slot-header">
-                    <span class="slot-badge t1">TAB 1</span>
-                    <span class="slot-header-title truncate" id="slotTitle1">Lo-Fi Coding Radio 24/7</span>
-                    <button class="pill-mini" onclick="event.stopPropagation(); replaceSlot(1)">Ganti</button>
-                  </div>
-
-                  <div class="video-viewport" id="viewport1" onclick="event.stopPropagation(); focusSlot(1); toggleSlotPlay(1)">
-                    <div class="video-canvas" id="canvas1" style="background: linear-gradient(135deg, #102a43, #0b1623);">
-                      <div class="wave-bars">
-                        <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
-                      </div>
-                      <div style="font-weight:700; font-size:13px;" id="canvasTitle1">Lo-Fi Coding Radio 24/7</div>
-                      <div style="font-size:11px; color:#b8dfff; margin-top:3px;" id="canvasStatus1">▶ Playing · 720p</div>
-                    </div>
-
-                    <div class="video-overlay-controls">
-                      <div class="progress-track"><div class="progress-fill" id="prog1" style="background:var(--tab1)"></div></div>
-                      <div class="ctrl-row">
-                        <span id="time1">04:12</span>
-                        <div class="ctrl-actions">
-                          <button class="pill-mini" id="playBtn1" onclick="event.stopPropagation(); toggleSlotPlay(1)">⏸ Pause</button>
-                          <button class="pill-mini" id="muteBtn1" onclick="event.stopPropagation(); toggleSlotMute(1)">🔊 Audio</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Kolom Detail khusus Tablet Landscape -->
-                  <div class="slot-detail-in-col" id="tabletDetail1"></div>
-                </div>
-
-                <!-- SLOT 2 -->
-                <div class="dual-slot t2" id="slotCard2" onclick="focusSlot(2)">
-                  <div class="slot-header">
-                    <span class="slot-badge t2">TAB 2</span>
-                    <span class="slot-header-title truncate" id="slotTitle2">Android Media3 Deep Dive</span>
-                    <button class="pill-mini" onclick="event.stopPropagation(); replaceSlot(2)">Ganti</button>
-                  </div>
-
-                  <div class="video-viewport" id="viewport2" onclick="event.stopPropagation(); focusSlot(2); toggleSlotPlay(2)">
-                    <div class="video-canvas" id="canvas2" style="background: linear-gradient(135deg, #123524, #091a12);">
-                      <div class="wave-bars">
-                        <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
-                      </div>
-                      <div style="font-weight:700; font-size:13px;" id="canvasTitle2">Android Media3 Deep Dive</div>
-                      <div style="font-size:11px; color:#b4f5d3; margin-top:3px;" id="canvasStatus2">▶ Playing · 720p (Muted)</div>
-                    </div>
-
-                    <div class="video-overlay-controls">
-                      <div class="progress-track"><div class="progress-fill" id="prog2" style="background:var(--tab2)"></div></div>
-                      <div class="ctrl-row">
-                        <span id="time2">11:38</span>
-                        <div class="ctrl-actions">
-                          <button class="pill-mini" id="playBtn2" onclick="event.stopPropagation(); toggleSlotPlay(2)">⏸ Pause</button>
-                          <button class="pill-mini muted" id="muteBtn2" onclick="event.stopPropagation(); toggleSlotMute(2)">🔇 Muted</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Kolom Detail khusus Tablet Landscape -->
-                  <div class="slot-detail-in-col" id="tabletDetail2"></div>
-                </div>
-              </div>
-
-              <!-- Mobile Portrait Only: Detail Panel untuk Tab yang dipilih -->
-              <div class="mobile-focus-drawer">
-                <div class="focus-tabs">
-                  <div style="display:flex; gap:6px;">
-                    <button class="mini-ctrl-btn active" id="mobFocusBtn1" onclick="focusSlot(1)">Detail Tab 1</button>
-                    <button class="mini-ctrl-btn" id="mobFocusBtn2" onclick="focusSlot(2)">Detail Tab 2</button>
-                  </div>
-                  <span style="font-size:11px; color:var(--text-sec);" id="mobFocusHint">Tap video untuk pause/play</span>
-                </div>
-                <div class="focus-body" id="mobileFocusBody"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Dual Mini Bar (Mobile saat Dual Mode ON & user sedang di Home/Me) -->
+          <!-- Dual Mini Bar (muncul di bawah saat sedang di Home / Me dan Dual Mode aktif) -->
           <div class="dual-mini-bar" id="dualMiniBar">
             <div class="mini-slot-chip" onclick="goScreen('dual')">
               <span class="dot t1"></span>
-              <span class="truncate" id="miniLabel1">▶ Lo-Fi Radio</span>
+              <span class="truncate" id="miniLabel1"></span>
             </div>
             <div class="mini-slot-chip" onclick="goScreen('dual')">
               <span class="dot t2"></span>
-              <span class="truncate" id="miniLabel2">▶ Media3 Dive</span>
+              <span class="truncate" id="miniLabel2"></span>
             </div>
-            <button class="open-dual-btn" onclick="goScreen('dual')">2x View</button>
+            <button class="open-dual-btn" onclick="goScreen('dual')">2x Watch</button>
           </div>
 
           <!-- Mobile Bottom Navigation -->
@@ -1474,10 +1861,10 @@
             <button class="nav-btn" data-nav="subs" onclick="showToast('Subscriptions (simulasi)')">
               <span>▤</span><span>Subs</span>
             </button>
-            <button class="nav-btn active" data-nav="me" onclick="goScreen('me')">
+            <button class="nav-btn" data-nav="me" onclick="goScreen('me')">
               <span>☺</span><span>Me</span>
             </button>
-            <button class="nav-btn" id="bottomDualBtn" style="display:none; color:var(--blue);" data-nav="dual" onclick="goScreen('dual')">
+            <button class="nav-btn active" id="bottomDualBtn" style="color:var(--blue);" data-nav="dual" onclick="goScreen('dual')">
               <span class="nav-badge">2</span>
               <span>⧉</span><span>Dual</span>
             </button>
@@ -1493,91 +1880,207 @@
     const VIDEOS = [
       {
         id: 'v1',
-        title: 'Lo-Fi Coding Radio 24/7 — Focus Beats',
-        channel: 'ChilledBeats',
+        title: 'Lo-Fi Coding Radio 24/7 — Chill Beats to Code / Study To',
+        channel: 'ChilledCow ID',
+        subs: '1.42M subscribers',
         views: '18K watching',
-        duration: 'LIVE',
+        published: 'Streaming live',
+        durationSec: 0,
+        durationLabel: 'LIVE',
+        isLive: true,
         bg: 'linear-gradient(135deg, #102a43, #0b1623)',
         icon: '🎧',
-        progress: 45
+        likes: 4200,
+        chapter: 'Live Chill Session',
+        resolutions: ['1080p60', '1080p', '720p60', '720p', '480p', '360p', '240p', '144p'],
+        audioTracks: ['Original Stereo (Default)', 'Lo-Fi Bass Boost'],
+        subtitles: ['Off', 'English (Auto)', 'Indonesia'],
+        description: 'Streaming musik Lo-Fi 24 jam nonstop untuk menemani coding, belajar, dan fokus kerja tanpa distraksi.',
+        commentsCount: 'Live Chat Aktif',
+        sampleComments: [
+          { user: '@rizkydev', text: 'Mantap sambil ngoding fitur Dual Watch Screen 🔥' },
+          { user: '@putri_ui', text: 'Beat-nya enak banget buat lembur.' },
+          { user: '@angga_kt', text: 'Hadir dari Jakarta!' }
+        ]
       },
       {
         id: 'v2',
-        title: 'Android Media3 & ExoPlayer Deep Dive',
-        channel: 'AndroidDev ID',
-        views: '84K views · 2 days ago',
-        duration: '24:18',
+        title: 'Android Media3 & ExoPlayer Multi-Instance Deep Dive (2026)',
+        channel: 'AndroidDev Nusantara',
+        subs: '128K subscribers',
+        views: '84K views',
+        published: '2 days ago',
+        durationSec: 1458,
+        durationLabel: '24:18',
+        isLive: false,
         bg: 'linear-gradient(135deg, #123524, #091a12)',
         icon: '📱',
-        progress: 38
+        likes: 6100,
+        chapter: '03. Decoder Budget & TrackSelector',
+        resolutions: ['2160p (4K)', '1080p60', '1080p', '720p60', '720p', '480p', '360p', '144p'],
+        audioTracks: ['Indonesia · Asli', 'English · Dub'],
+        subtitles: ['Off', 'Indonesia', 'English'],
+        description: 'Membahas arsitektur 2 instance ExoPlayer di Android menggunakan Media3, manajemen MediaCodec, serta pemilihan resolusi independen.',
+        commentsCount: '342',
+        sampleComments: [
+          { user: '@bayu_compose', text: 'Penjelasan TrackSelectionOverride-nya sangat jelas, makasih bang!' },
+          { user: '@dimas_k', text: 'Kalau 2 player jalan bareng di 720p ternyata enteng banget di HP mid-range.' },
+          { user: '@eka_mobile', text: 'Auto subscribe, jarang yang bahas Media3 sedalam ini.' }
+        ]
       },
       {
         id: 'v3',
-        title: 'F1 Pitlane Telemetry & Live Timing Stream',
-        channel: 'Motorsport Hub',
+        title: 'F1 Pitlane Onboard & Live Telemetry Stream — Suzuka GP',
+        channel: 'Motorsport Telemetry',
+        subs: '890K subscribers',
         views: '42K watching',
-        duration: 'LIVE',
+        published: 'LIVE NOW',
+        durationSec: 0,
+        durationLabel: 'LIVE',
+        isLive: true,
         bg: 'linear-gradient(135deg, #3b1219, #19090c)',
         icon: '🏎',
-        progress: 68
+        likes: 9800,
+        chapter: 'Lap 34/53 · Pit Window',
+        resolutions: ['1080p60', '720p60', '480p', '360p', '240p'],
+        audioTracks: ['Team Radio + FX', 'English Commentary', 'Natural Track Sound'],
+        subtitles: ['Off', 'English (Auto)'],
+        description: 'Pantau onboard kamera dan telemetri secara langsung. Cocok diputar berdampingan dengan main broadcast di Dual Mode!',
+        commentsCount: 'Live Chat',
+        sampleComments: [
+          { user: '@f1fan_id', text: 'Enak banget Screen 1 main race, Screen 2 onboard kamera!' },
+          { user: '@aero_geek', text: 'Sector 1 kenceng banget pake ban medium.' }
+        ]
       },
       {
         id: 'v4',
-        title: 'Kotlin Compose Performance Tips in 2026',
+        title: 'Jetpack Compose UI Architecture: Mengapa State Sederhana Lebih Cepat',
         channel: 'Compose Craft',
-        views: '31K views · 1 week ago',
-        duration: '16:40',
+        subs: '64K subscribers',
+        views: '31K views',
+        published: '1 week ago',
+        durationSec: 1000,
+        durationLabel: '16:40',
+        isLive: false,
         bg: 'linear-gradient(135deg, #2d1b4e, #120b21)',
         icon: '⚡',
-        progress: 22
+        likes: 2950,
+        chapter: '02. Menghindari Over-Engineering',
+        resolutions: ['1080p', '720p', '480p', '360p', '240p', '144p'],
+        audioTracks: ['Indonesia · Asli'],
+        subtitles: ['Off', 'Indonesia', 'English'],
+        description: 'Studi kasus membangun pemutar video responsif di Jetpack Compose tanpa boilerplate berlebihan.',
+        commentsCount: '118',
+        sampleComments: [
+          { user: '@andri_kt', text: 'Setuju banget, state holder langsung jauh lebih gampang di-debug.' },
+          { user: '@nanda_dev', text: 'Animasi transisi player-nya mulus!' }
+        ]
       },
       {
         id: 'v5',
-        title: 'Podcast Tech Nusantara #112 — Browser vs Native',
+        title: 'Podcast Tech Nusantara #112 — Masa Depan Aplikasi Video Mobile',
         channel: 'TechTalks ID',
-        views: '12K views · 5 hours ago',
-        duration: '52:10',
+        subs: '310K subscribers',
+        views: '19K views',
+        published: '5 hours ago',
+        durationSec: 3130,
+        durationLabel: '52:10',
+        isLive: false,
         bg: 'linear-gradient(135deg, #3a2611, #191007)',
         icon: '🎙',
-        progress: 14
+        likes: 1420,
+        chapter: 'Pembahasan Multitasking Media',
+        resolutions: ['1080p', '720p', '480p', '360p', '144p'],
+        audioTracks: ['Indonesia · Original'],
+        subtitles: ['Off', 'Indonesia (Auto)'],
+        description: 'Obrolan santai seputar kebiasaan user menonton podcast sambil memantau live stream atau tutorial.',
+        commentsCount: '89',
+        sampleComments: [
+          { user: '@hendra_p', text: 'Sering banget denger podcast sambil nonton gameplay tanpa suara.' }
+        ]
       },
       {
         id: 'v6',
-        title: 'Rain & Thunder Ambience for Study (4K)',
-        channel: 'NatureLoop',
-        views: '210K views · 1 month ago',
-        duration: '3:00:00',
+        title: 'Heavy Rain & Distant Thunder Ambience (True Black Screen)',
+        channel: 'NatureLoop 4K',
+        subs: '2.1M subscribers',
+        views: '410K views',
+        published: '1 month ago',
+        durationSec: 10800,
+        durationLabel: '3:00:00',
+        isLive: false,
         bg: 'linear-gradient(135deg, #18303b, #0c171d)',
         icon: '🌧',
-        progress: 55
+        likes: 15400,
+        chapter: 'Deep Rain Ambience',
+        resolutions: ['1080p', '720p', '480p', '360p', '144p'],
+        audioTracks: ['Binaural Rain (Original)'],
+        subtitles: ['Off'],
+        description: 'Suara hujan deras untuk relaksasi atau digabungkan (Audio Mix) bersama video belajar di Dual Mode.',
+        commentsCount: '512',
+        sampleComments: [
+          { user: '@sleepy_coder', text: 'Dipakai di mode Mix Audio bareng video kuliah mantap banget.' }
+        ]
       }
     ];
 
+    function createPaneState(slotId, video, muted) {
+      return {
+        slotId,
+        video,
+        playing: true,
+        muted,
+        sec: slotId === 1 ? 252 : 698,
+        controlsVisible: true,
+        qualityMode: 'auto', // 'auto' | 'high' | 'data' | 'advanced'
+        resolution: '720p',
+        speed: 1,
+        audioTrack: video.audioTracks[0],
+        subtitle: 'Off',
+        autoplay: true,
+        locked: false,
+        liked: 0, // 0, 1 (like), -1 (dislike)
+        saved: false,
+        subscribed: false,
+        fullscreen: false,
+        activeSheet: null, // null | 'menu' | 'quality' | 'advanced' | 'speed' | 'audio' | 'subtitle' | 'comments' | 'description' | 'download'
+        seekRipple: null // null | { side: 'left'|'right', text: '+10s' }
+      };
+    }
+
     const state = {
       device: 'mobile',
-      dualMode: false,
-      screen: 'me',
+      dualMode: true,
+      screen: 'dual', // 'home' | 'me' | 'single' | 'dual'
       browseTarget: 1,
       focusedSlot: 1,
+      swapped: false,
       audioPolicy: 'focus', // 'focus' | 'mix'
-      singleVideo: VIDEOS[0],
-      singlePlaying: true,
-      singleSec: 134,
-      slots: {
-        1: { video: VIDEOS[0], playing: true, muted: false, sec: 252 },
-        2: { video: VIDEOS[1], playing: true, muted: true, sec: 698 }
+      singlePane: createPaneState(0, VIDEOS[0], false),
+      panes: {
+        1: createPaneState(1, VIDEOS[0], false),
+        2: createPaneState(2, VIDEOS[1], true)
       }
     };
 
-    function formatTime(sec, dur) {
-      if (dur === 'LIVE') {
-        const m = String(Math.floor(sec / 60)).padStart(2, '0');
-        const s = String(sec % 60).padStart(2, '0');
-        return `${m}:${s} · LIVE`;
+    function getPane(key) {
+      return key === 0 ? state.singlePane : state.panes[key];
+    }
+
+    function formatClock(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const rem = s % 60;
+      if (h > 0) {
+        return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
       }
-      const m = String(Math.floor(sec / 60)).padStart(2, '0');
-      const s = String(sec % 60).padStart(2, '0');
-      return `${m}:${s} / ${dur}`;
+      return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
+
+    function formatCount(n) {
+      if (n >= 1000) return (n / 1000).toFixed(1).replace('.0', '') + 'K';
+      return String(n);
     }
 
     function setDevice(dev) {
@@ -1590,143 +2093,731 @@
       render();
     }
 
+    function openDualDirect() {
+      state.dualMode = true;
+      state.screen = 'dual';
+      render();
+    }
+
+    function openSingleDirect() {
+      state.screen = 'single';
+      render();
+    }
+
     function toggleDualMode() {
       state.dualMode = !state.dualMode;
       if (state.dualMode) {
-        state.slots[1].playing = true;
-        state.slots[2].playing = true;
-        applyAudioPolicy();
-        showToast('Dual Tab Mode AKTIF — UI beralih ke mode 2 media');
+        applyAudioPolicy(state.audioPolicy);
+        showToast('Dual Watch Mode AKTIF');
       } else {
-        if (state.screen === 'dual') state.screen = 'me';
-        showToast('Kembali ke Mode Normal (1 media)');
+        if (state.screen === 'dual') state.screen = 'single';
+        showToast('Mode Normal (1 Watch Screen)');
       }
       render();
     }
 
-    function applyAudioPolicy() {
+    function applyAudioPolicy(policy) {
+      state.audioPolicy = policy;
       const sel = document.getElementById('audioPolicySelect');
-      state.audioPolicy = sel.value;
-      if (state.audioPolicy === 'focus') {
-        state.slots[1].muted = state.focusedSlot !== 1;
-        state.slots[2].muted = state.focusedSlot !== 2;
+      if (sel) sel.value = policy;
+      if (policy === 'focus') {
+        state.panes[1].muted = state.focusedSlot !== 1;
+        state.panes[2].muted = state.focusedSlot !== 2;
       } else {
-        state.slots[1].muted = false;
-        state.slots[2].muted = false;
-      }
-      renderDual();
-    }
-
-    function cycleAudioMode() {
-      const sel = document.getElementById('audioPolicySelect');
-      sel.value = state.audioPolicy === 'focus' ? 'mix' : 'focus';
-      applyAudioPolicy();
-      showToast(state.audioPolicy === 'mix' ? 'Audio Mix: kedua suara aktif' : 'Focus Audio: 1 suara aktif');
-    }
-
-    function goScreen(name) {
-      if (name === 'dual' && !state.dualMode) {
-        showToast('Aktifkan Dual Tab Mode dulu di menu Me');
-        state.screen = 'me';
-      } else {
-        state.screen = name;
+        state.panes[1].muted = false;
+        state.panes[2].muted = false;
       }
       render();
     }
 
-    function openActiveWatch() {
-      goScreen(state.dualMode ? 'dual' : 'single');
+    function cycleAudioPolicy() {
+      const next = state.audioPolicy === 'focus' ? 'mix' : 'focus';
+      applyAudioPolicy(next);
+      showToast(next === 'mix' ? 'Audio Mix: Kedua video bersuara' : 'Audio Focus: Hanya layar fokus yang bersuara');
+    }
+
+    function swapDualSlots() {
+      state.swapped = !state.swapped;
+      render();
+      showToast('Posisi Screen 1 & Screen 2 ditukar');
+    }
+
+    function goScreen(sc) {
+      if (sc === 'dual' && !state.dualMode) {
+        state.dualMode = true;
+      }
+      state.screen = sc;
+      render();
     }
 
     function setBrowseTarget(slotId) {
       state.browseTarget = slotId;
       render();
-      showToast(`Pilih video di bawah untuk mengisi Tab ${slotId}`);
+      showToast(`Target pemilihan video: Screen ${slotId}`);
     }
 
-    function replaceSlot(slotId) {
+    function pickVideoFromFeedForSlot(slotId) {
       state.browseTarget = slotId;
       state.screen = 'home';
       render();
-      showToast(`Pilih video pengganti untuk Tab ${slotId}`);
+      showToast(`Pilih video dari feed untuk dimuat ke Screen ${slotId}`);
     }
 
-    function focusSlot(slotId) {
-      state.focusedSlot = slotId;
-      if (state.audioPolicy === 'focus') {
-        state.slots[1].muted = slotId !== 1;
-        state.slots[2].muted = slotId !== 2;
+    function focusPane(paneKey) {
+      if (paneKey === 1 || paneKey === 2) {
+        state.focusedSlot = paneKey;
+        if (state.audioPolicy === 'focus') {
+          state.panes[1].muted = paneKey !== 1;
+          state.panes[2].muted = paneKey !== 2;
+        }
       }
-      renderDual();
     }
 
-    function toggleSlotPlay(slotId) {
-      state.slots[slotId].playing = !state.slots[slotId].playing;
-      renderDual();
+    /* ============================================================================
+       PLAYER INTERACTIONS (MATCHING PlayerControlsOverlay & QualityDialog)
+       ============================================================================ */
+    function onSurfaceTap(paneKey) {
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      if (p.locked) return;
+      p.controlsVisible = !p.controlsVisible;
+      renderWatchPanes();
     }
 
-    function toggleSlotMute(slotId) {
-      state.slots[slotId].muted = !state.slots[slotId].muted;
-      renderDual();
+    function togglePlayPane(paneKey, ev) {
+      if (ev) ev.stopPropagation();
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.playing = !p.playing;
+      renderWatchPanes();
     }
 
-    function swapTabs() {
-      const temp = state.slots[1];
-      state.slots[1] = state.slots[2];
-      state.slots[2] = temp;
-      renderDual();
-      showToast('Posisi Tab 1 & Tab 2 ditukar');
+    function seekByPane(paneKey, deltaSec, ev) {
+      if (ev) ev.stopPropagation();
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      if (!p.video.isLive) {
+        p.sec = Math.max(0, Math.min(p.video.durationSec, p.sec + deltaSec));
+      }
+      p.seekRipple = {
+        side: deltaSec < 0 ? 'left' : 'right',
+        text: deltaSec < 0 ? `${deltaSec}s ⏪` : `⏩ +${deltaSec}s`
+      };
+      renderWatchPanes();
+      setTimeout(() => {
+        p.seekRipple = null;
+        renderWatchPanes();
+      }, 650);
     }
 
-    function toggleSinglePlay() {
-      state.singlePlaying = !state.singlePlaying;
-      renderSingle();
+    function scrubTimebar(paneKey, ev) {
+      ev.stopPropagation();
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      if (p.video.isLive) {
+        showToast('Streaming LIVE berada di ujung siaran langsung');
+        return;
+      }
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      p.sec = Math.floor(ratio * p.video.durationSec);
+      renderWatchPanes();
     }
 
-    function openVideoFromFeed(video) {
+    function prevNextVideo(paneKey, dir, ev) {
+      if (ev) ev.stopPropagation();
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      const idx = VIDEOS.findIndex(v => v.id === p.video.id);
+      const nextIdx = (idx + dir + VIDEOS.length) % VIDEOS.length;
+      loadVideoIntoPane(paneKey, VIDEOS[nextIdx].id);
+    }
+
+    function toggleAutoplayPane(paneKey, ev) {
+      if (ev) ev.stopPropagation();
+      const p = getPane(paneKey);
+      p.autoplay = !p.autoplay;
+      showToast(`Autoplay ${p.autoplay ? 'ON' : 'OFF'}`);
+      renderWatchPanes();
+    }
+
+    function toggleQuickCC(paneKey, ev) {
+      if (ev) ev.stopPropagation();
+      const p = getPane(paneKey);
+      if (p.video.subtitles.length <= 1) {
+        showToast('Subtitle tidak tersedia untuk video ini');
+        return;
+      }
+      p.subtitle = p.subtitle === 'Off' ? p.video.subtitles[1] : 'Off';
+      showToast(`Subtitle: ${p.subtitle}`);
+      renderWatchPanes();
+    }
+
+    function toggleMutePane(paneKey, ev) {
+      if (ev) ev.stopPropagation();
+      const p = getPane(paneKey);
+      p.muted = !p.muted;
+      renderWatchPanes();
+    }
+
+    function toggleFullscreenPane(paneKey, ev) {
+      if (ev) ev.stopPropagation();
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.fullscreen = !p.fullscreen;
+      renderWatchPanes();
+      showToast(p.fullscreen ? 'Layar penuh aktif (ketuk ⛶ lagi untuk kembali ke split 2 layar)' : 'Kembali ke tampilan split');
+    }
+
+    function openSheet(paneKey, sheetName, ev) {
+      if (ev) ev.stopPropagation();
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.activeSheet = sheetName;
+      renderWatchPanes();
+    }
+
+    function closeSheet(paneKey, ev) {
+      if (ev) ev.stopPropagation();
+      const p = getPane(paneKey);
+      p.activeSheet = null;
+      renderWatchPanes();
+    }
+
+    function selectQualityPreset(paneKey, mode, defaultRes) {
+      const p = getPane(paneKey);
+      p.qualityMode = mode;
+      p.resolution = defaultRes;
+      p.activeSheet = null;
+      showToast(`${paneKey ? 'Screen ' + paneKey : 'Player'}: Kualitas ${mode.toUpperCase()} (${defaultRes})`);
+      renderWatchPanes();
+    }
+
+    function selectCustomResolution(paneKey, res) {
+      const p = getPane(paneKey);
+      p.qualityMode = 'advanced';
+      p.resolution = res;
+      p.activeSheet = null;
+      showToast(`${paneKey ? 'Screen ' + paneKey : 'Player'}: Resolusi diubah ke ${res}`);
+      renderWatchPanes();
+    }
+
+    function selectSpeed(paneKey, spd) {
+      const p = getPane(paneKey);
+      p.speed = spd;
+      p.activeSheet = null;
+      showToast(`Kecepatan putar: ${spd === 1 ? 'Normal (1x)' : spd + 'x'}`);
+      renderWatchPanes();
+    }
+
+    function selectAudioTrack(paneKey, track) {
+      const p = getPane(paneKey);
+      p.audioTrack = track;
+      p.activeSheet = null;
+      showToast(`Audio track: ${track}`);
+      renderWatchPanes();
+    }
+
+    function selectSubtitle(paneKey, sub) {
+      const p = getPane(paneKey);
+      p.subtitle = sub;
+      p.activeSheet = null;
+      showToast(`Subtitle: ${sub}`);
+      renderWatchPanes();
+    }
+
+    function toggleLockPane(paneKey, lockedState, ev) {
+      if (ev) ev.stopPropagation();
+      const p = getPane(paneKey);
+      p.locked = lockedState;
+      p.activeSheet = null;
+      if (!lockedState) p.controlsVisible = true;
+      showToast(lockedState ? 'Layar player dikunci' : 'Kunci player dibuka');
+      renderWatchPanes();
+    }
+
+    function toggleLikePane(paneKey, val) {
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.liked = p.liked === val ? 0 : val;
+      renderWatchPanes();
+    }
+
+    function toggleSubscribePane(paneKey) {
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.subscribed = !p.subscribed;
+      showToast(p.subscribed ? `Subscribed ke ${p.video.channel}` : `Unsubscribed dari ${p.video.channel}`);
+      renderWatchPanes();
+    }
+
+    function toggleSavePane(paneKey) {
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.saved = !p.saved;
+      showToast(p.saved ? 'Disimpan ke playlist Watch Later' : 'Dihapus dari Watch Later');
+      renderWatchPanes();
+    }
+
+    function loadVideoIntoPane(paneKey, videoId) {
+      const v = VIDEOS.find(x => x.id === videoId);
+      if (!v) return;
+      focusPane(paneKey);
+      const p = getPane(paneKey);
+      p.video = v;
+      p.playing = true;
+      p.sec = v.isLive ? 120 : 18;
+      p.audioTrack = v.audioTracks[0];
+      p.subtitle = 'Off';
+      p.activeSheet = null;
+      if (! v.resolutions.includes(p.resolution)) {
+        p.resolution = '720p';
+      }
+      render();
+      showToast(`${paneKey ? 'Screen ' + paneKey : 'Watch'}: Memutar "${v.title}"`);
+    }
+
+    /* ============================================================================
+       HTML BUILDER FOR A FULL YOUTUBE WATCH SCREEN PANE
+       ============================================================================ */
+    function buildWatchPaneHtml(paneKey) {
+      const p = getPane(paneKey);
+      const v = p.video;
+      const isDual = paneKey === 1 || paneKey === 2;
+      const qualityBadgeText = p.qualityMode === 'auto' ? `Auto · ${p.resolution}` : p.resolution;
+      const progressPct = v.isLive ? 100 : Math.min(100, Math.max(2, (p.sec / v.durationSec) * 100));
+      const bufferedPct = v.isLive ? 100 : Math.min(100, progressPct + 18);
+      const likeCount = v.likes + (p.liked === 1 ? 1 : 0);
+      const relatedVideos = VIDEOS.filter(x => x.id !== v.id);
+
+      // Build active bottom sheet (QualityDialog / Comments / Description / Download)
+      let sheetHtml = '';
+      if (p.activeSheet) {
+        let title = 'Settings';
+        let body = '';
+
+        if (p.activeSheet === 'menu') {
+          title = `Settings ${isDual ? '· Screen ' + paneKey : ''}`;
+          body = `
+            <div class="settings-row" onclick="openSheet(${paneKey}, 'quality', event)">
+              <div class="settings-row-left"><span>🎞️</span><span>Quality</span></div>
+              <div class="settings-row-val"><span>${qualityBadgeText}</span><span>›</span></div>
+            </div>
+            <div class="settings-row" onclick="openSheet(${paneKey}, 'speed', event)">
+              <div class="settings-row-left"><span>⏱️</span><span>Playback speed</span></div>
+              <div class="settings-row-val"><span>${p.speed === 1 ? 'Normal' : p.speed + 'x'}</span><span>›</span></div>
+            </div>
+            <div class="settings-row" onclick="openSheet(${paneKey}, 'audio', event)">
+              <div class="settings-row-left"><span>🔊</span><span>Audio track</span></div>
+              <div class="settings-row-val"><span>${p.audioTrack}</span><span>›</span></div>
+            </div>
+            <div class="settings-row" onclick="openSheet(${paneKey}, 'subtitle', event)">
+              <div class="settings-row-left"><span>💬</span><span>Subtitles / CC</span></div>
+              <div class="settings-row-val"><span>${p.subtitle}</span><span>›</span></div>
+            </div>
+            <div class="settings-row" onclick="toggleLockPane(${paneKey}, true, event)">
+              <div class="settings-row-left"><span>🔒</span><span>Lock screen</span></div>
+              <div class="settings-row-val"><span>Off</span><span>›</span></div>
+            </div>
+          `;
+        } else if (p.activeSheet === 'quality') {
+          title = `Quality for this video · ${p.resolution}`;
+          body = `
+            <div class="choice-row" onclick="selectQualityPreset(${paneKey}, 'auto', '720p')">
+              <span class="choice-check">${p.qualityMode === 'auto' ? '✓' : ''}</span>
+              <div>
+                <div style="font-weight:600; color:#fff;">Auto (recommended)</div>
+                <div style="font-size:11px; color:var(--text-sec);">Adjusts to give you the best experience (${p.resolution})</div>
+              </div>
+            </div>
+            <div class="choice-row" onclick="selectQualityPreset(${paneKey}, 'high', '${v.resolutions[0]}')">
+              <span class="choice-check">${p.qualityMode === 'high' ? '✓' : ''}</span>
+              <div>
+                <div style="font-weight:600; color:#fff;">Higher picture quality</div>
+                <div style="font-size:11px; color:var(--text-sec);">Uses more data (${v.resolutions[0]})</div>
+              </div>
+            </div>
+            <div class="choice-row" onclick="selectQualityPreset(${paneKey}, 'data', '360p')">
+              <span class="choice-check">${p.qualityMode === 'data' ? '✓' : ''}</span>
+              <div>
+                <div style="font-weight:600; color:#fff;">Data saver</div>
+                <div style="font-size:11px; color:var(--text-sec);">Lower picture quality (360p)</div>
+              </div>
+            </div>
+            <div class="choice-row" onclick="openSheet(${paneKey}, 'advanced', event)">
+              <span class="choice-check">${p.qualityMode === 'advanced' ? '✓' : ''}</span>
+              <div>
+                <div style="font-weight:600; color:#fff;">Advanced ›</div>
+                <div style="font-size:11px; color:var(--text-sec);">Pilih resolusi spesifik (1080p, 720p, 480p, 360p...)</div>
+              </div>
+            </div>
+          `;
+        } else if (p.activeSheet === 'advanced') {
+          title = `Pilih Resolusi Spesifik`;
+          body = v.resolutions.map(res => `
+            <div class="choice-row" onclick="selectCustomResolution(${paneKey}, '${res}')">
+              <span class="choice-check">${p.resolution === res ? '✓' : ''}</span>
+              <div style="font-weight:600; color:#fff;">${res}</div>
+            </div>
+          `).join('');
+        } else if (p.activeSheet === 'speed') {
+          title = 'Playback speed';
+          body = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(spd => `
+            <div class="choice-row" onclick="selectSpeed(${paneKey}, ${spd})">
+              <span class="choice-check">${p.speed === spd ? '✓' : ''}</span>
+              <div style="font-weight:600; color:#fff;">${spd === 1 ? 'Normal (1x)' : spd + 'x'}</div>
+            </div>
+          `).join('');
+        } else if (p.activeSheet === 'audio') {
+          title = 'Audio track';
+          body = v.audioTracks.map(tr => `
+            <div class="choice-row" onclick="selectAudioTrack(${paneKey}, '${tr}')">
+              <span class="choice-check">${p.audioTrack === tr ? '✓' : ''}</span>
+              <div style="font-weight:600; color:#fff;">${tr}</div>
+            </div>
+          `).join('');
+        } else if (p.activeSheet === 'subtitle') {
+          title = 'Subtitles / CC';
+          body = v.subtitles.map(sub => `
+            <div class="choice-row" onclick="selectSubtitle(${paneKey}, '${sub}')">
+              <span class="choice-check">${p.subtitle === sub ? '✓' : ''}</span>
+              <div style="font-weight:600; color:#fff;">${sub}</div>
+            </div>
+          `).join('');
+        } else if (p.activeSheet === 'comments') {
+          title = v.isLive ? 'Live Chat' : `Comments (${v.commentsCount})`;
+          body = `
+            <div style="padding: 8px 16px; display:flex; flex-direction:column; gap:10px;">
+              ${v.sampleComments.map(c => `
+                <div style="background:#181818; padding:8px 10px; border-radius:8px;">
+                  <div style="font-size:11px; font-weight:700; color:var(--text-sec);">${c.user}</div>
+                  <div style="font-size:12px; color:#fff; margin-top:2px;">${c.text}</div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        } else if (p.activeSheet === 'description') {
+          title = 'Description & Chapters';
+          body = `
+            <div style="padding: 10px 16px; font-size:12px; line-height:1.45; color:var(--text);">
+              <div style="font-weight:700; font-size:13px; margin-bottom:4px;">${v.title}</div>
+              <div style="color:var(--text-sec); margin-bottom:8px;">${v.channel} · ${v.views} · ${v.published}</div>
+              <p>${v.description}</p>
+              <div style="margin-top:10px; padding-top:8px; border-top:1px solid #333; font-weight:700;">Chapter Aktif: ${v.chapter}</div>
+            </div>
+          `;
+        } else if (p.activeSheet === 'download') {
+          title = 'Download video';
+          body = ['1080p (Full HD)', '720p (HD)', '480p (Standard)', '360p (Data Saver)', 'Audio Only (M4A)'].map(dl => `
+            <div class="choice-row" onclick="closeSheet(${paneKey}, event); showToast('Mengunduh ${v.title} (${dl})')">
+              <span class="choice-check">⬇</span>
+              <div style="font-weight:600; color:#fff;">${dl}</div>
+            </div>
+          `).join('');
+        }
+
+        const backToMenuBtn = ['quality', 'advanced', 'speed', 'audio', 'subtitle'].includes(p.activeSheet)
+          ? `<button class="sheet-close-btn" onclick="openSheet(${paneKey}, '${p.activeSheet === 'advanced' ? 'quality' : 'menu'}', event)">←</button>`
+          : '';
+
+        sheetHtml = `
+          <div class="pane-sheet-backdrop" onclick="closeSheet(${paneKey}, event)">
+            <div class="pane-bottom-sheet" onclick="event.stopPropagation()">
+              <div class="sheet-handle"></div>
+              <div class="sheet-header">
+                <div class="sheet-title">${backToMenuBtn}<span>${title}</span></div>
+                <button class="sheet-close-btn" onclick="closeSheet(${paneKey}, event)">✕</button>
+              </div>
+              <div class="sheet-body">${body}</div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="pane-focus-line"></div>
+
+        <!-- VIDEO PLAYER WITH FULL YOUTUBE CONTROLS OVERLAY -->
+        <div class="yt-player-box" ondblclick="seekByPane(${paneKey}, 10, event)">
+          <div class="yt-video-surface ${p.playing ? '' : 'paused'}" style="background:${v.bg}" onclick="onSurfaceTap(${paneKey})">
+            <div class="wave-bars">
+              <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+            </div>
+            <div style="font-weight:700; font-size:12.5px; max-width:92%;" class="truncate">${v.icon} ${v.title}</div>
+            <div class="surface-status-Hud">
+              <span>${p.playing ? '▶' : '⏸'} ${p.resolution}</span>
+              ${p.speed !== 1 ? `<span>· ${p.speed}x</span>` : ''}
+              <span>· ${p.muted ? '🔇 Muted' : '🔊 Audio ON'}</span>
+            </div>
+          </div>
+
+          ${p.subtitle !== 'Off' ? `<div class="yt-caption-box">[${p.subtitle}] Sedang memutar: ${v.chapter}</div>` : ''}
+
+          <div class="seek-ripple left ${p.seekRipple?.side === 'left' ? 'show' : ''}">${p.seekRipple?.text || '-10s'}</div>
+          <div class="seek-ripple right ${p.seekRipple?.side === 'right' ? 'show' : ''}">${p.seekRipple?.text || '+10s'}</div>
+
+          ${p.locked ? `
+            <div class="yt-lock-overlay" onclick="event.stopPropagation()">
+              <button class="unlock-pill-btn" onclick="toggleLockPane(${paneKey}, false, event)">🔒 Screen locked · Tap to unlock</button>
+            </div>
+          ` : `
+            <div class="yt-controls-overlay ${p.controlsVisible ? '' : 'hidden'}" onclick="onSurfaceTap(${paneKey})">
+              <!-- Top Player Controls Row -->
+              <div class="yt-ctrl-top" onclick="event.stopPropagation()">
+                <div class="yt-ctrl-top-left">
+                  <button class="player-icon-btn" title="Minimize / Kembali ke Feed" onclick="goScreen('home')">⌄</button>
+                  ${isDual ? `<span class="tab-pill-badge t${paneKey}">SCREEN ${paneKey}</span>` : ''}
+                  <span class="truncate" style="font-size:11.5px; font-weight:600; color:#fff;">${v.title}</span>
+                </div>
+                <div class="yt-ctrl-top-right">
+                  <button class="autoplay-switch ${p.autoplay ? 'on' : ''}" title="Autoplay" onclick="toggleAutoplayPane(${paneKey}, event)">
+                    <span class="autoplay-knob">${p.autoplay ? '▶' : '⏸'}</span>
+                  </button>
+                  <button class="player-icon-btn" title="Subtitles / CC" onclick="toggleQuickCC(${paneKey}, event)">
+                    <span class="cc-btn-badge ${p.subtitle !== 'Off' ? 'on' : ''}">CC</span>
+                  </button>
+                  <button class="res-badge-btn" title="Pilih Resolusi Cepat" onclick="openSheet(${paneKey}, 'quality', event)">
+                    <span>${p.resolution}</span>
+                  </button>
+                  <button class="player-icon-btn" title="Video Settings (Resolusi, Speed, Audio)" onclick="openSheet(${paneKey}, 'menu', event)">⚙️</button>
+                </div>
+              </div>
+
+              <!-- Center Play / Pause / Prev / Next / Seek Controls -->
+              <div class="yt-ctrl-center">
+                <button class="center-circle-btn sm" title="Previous Video" onclick="prevNextVideo(${paneKey}, -1, event)">⏮</button>
+                <button class="center-circle-btn sm" title="Mundur 10 detik" onclick="seekByPane(${paneKey}, -10, event)">↺10</button>
+                <button class="center-circle-btn lg" title="Play / Pause" onclick="togglePlayPane(${paneKey}, event)">${p.playing ? '⏸' : '▶'}</button>
+                <button class="center-circle-btn sm" title="Maju 10 detik" onclick="seekByPane(${paneKey}, 10, event)">10↻</button>
+                <button class="center-circle-btn sm" title="Next Video" onclick="prevNextVideo(${paneKey}, 1, event)">⏭</button>
+              </div>
+
+              <!-- Bottom Time Pill, Chapter, Audio & Red Timebar -->
+              <div class="yt-ctrl-bottom" onclick="event.stopPropagation()">
+                <div class="yt-bottom-meta-row">
+                  <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                    ${v.isLive ? `
+                      <div class="time-pill"><span class="live-dot"></span><b>LIVE</b></div>
+                    ` : `
+                      <div class="time-pill"><span id="clockTxt_${paneKey}">${formatClock(p.sec)}</span><span style="opacity:0.65;">/</span><span>${v.durationLabel}</span></div>
+                    `}
+                    <div class="chapter-pill truncate" onclick="openSheet(${paneKey}, 'description', event)">
+                      <span class="truncate">${v.chapter}</span><span>›</span>
+                    </div>
+                  </div>
+
+                  <div style="display:flex; align-items:center; gap:4px;">
+                    <button class="res-badge-btn" onclick="toggleMutePane(${paneKey}, event)" style="${p.muted ? 'background:rgba(255,0,51,0.4); border-color:#ff6680;' : ''}">
+                      ${p.muted ? '🔇 Muted' : '🔊 Audio'}
+                    </button>
+                    <button class="player-icon-btn" title="Fullscreen" onclick="toggleFullscreenPane(${paneKey}, event)">
+                      ${p.fullscreen ? '🗗' : '⛶'}
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Red Scrubbable Timebar -->
+                <div class="yt-timebar-wrap" onclick="scrubTimebar(${paneKey}, event)" title="Klik untuk geser posisi waktu video">
+                  <div class="yt-timebar-track">
+                    <div class="yt-timebar-buffered" id="bufBar_${paneKey}" style="width:${bufferedPct}%"></div>
+                    <div class="yt-timebar-played" id="playBar_${paneKey}" style="width:${progressPct}%"></div>
+                    <div class="yt-timebar-thumb" id="thumbBar_${paneKey}" style="left:${progressPct}%"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            ${!p.controlsVisible ? `
+              <div class="yt-thin-progress">
+                <div class="yt-thin-progress-fill" id="thinBar_${paneKey}" style="width:${progressPct}%"></div>
+              </div>
+            ` : ''}
+          `}
+        </div>
+
+        <!-- SCROLLABLE YOUTUBE WATCH DETAILS & UP NEXT -->
+        <div class="yt-watch-scroll" onclick="focusPane(${paneKey}); renderFocusIndicatorsOnly();">
+          <!-- Title & Description Teaser -->
+          <div class="yt-desc-teaser" onclick="openSheet(${paneKey}, 'description', event)">
+            <div class="yt-video-title">${v.title}</div>
+            <div class="yt-video-submeta">
+              ${v.views} · ${v.published} · <b>...more</b>
+            </div>
+          </div>
+
+          <!-- Channel Avatar + Subscribers + Subscribe Button -->
+          <div class="yt-channel-row">
+            <div class="yt-channel-info" onclick="showToast('Membuka channel ${v.channel}')">
+              <div class="avatar" style="width:32px; height:32px; font-size:12px;">${v.channel[0]}</div>
+              <div style="min-width:0;">
+                <div class="yt-channel-name truncate">${v.channel}</div>
+                <div class="yt-channel-subs truncate">${v.subs}</div>
+              </div>
+            </div>
+            <button class="yt-sub-btn ${p.subscribed ? 'subscribed' : ''}" onclick="toggleSubscribePane(${paneKey})">
+              ${p.subscribed ? 'Subscribed 🔔' : 'Subscribe'}
+            </button>
+          </div>
+
+          <!-- Watch Action Chips Row (Like/Dislike, Quality, Share, Download, Save, Ganti) -->
+          <div class="yt-actions-scroll">
+            <div class="like-split-pill">
+              <button class="like-half ${p.liked === 1 ? 'active' : ''}" onclick="toggleLikePane(${paneKey}, 1)">
+                <span>👍</span><span>${formatCount(likeCount)}</span>
+              </button>
+              <div class="like-divider"></div>
+              <button class="like-half ${p.liked === -1 ? 'active' : ''}" onclick="toggleLikePane(${paneKey}, -1)">
+                <span>👎</span>
+              </button>
+            </div>
+
+            <button class="yt-action-pill" onclick="openSheet(${paneKey}, 'quality', event)">
+              <span>🎞️</span><span>${p.resolution}</span>
+            </button>
+
+            <button class="yt-action-pill" onclick="showToast('Link video dibagikan')">
+              <span>↗</span><span>Share</span>
+            </button>
+
+            ${!v.isLive ? `
+              <button class="yt-action-pill" onclick="openSheet(${paneKey}, 'download', event)">
+                <span>⬇</span><span>Download</span>
+              </button>
+            ` : ''}
+
+            <button class="yt-action-pill ${p.saved ? 'active' : ''}" onclick="toggleSavePane(${paneKey})">
+              <span>${p.saved ? '✓' : '＋'}</span><span>${p.saved ? 'Saved' : 'Save'}</span>
+            </button>
+
+            ${isDual ? `
+              <button class="yt-action-pill" onclick="pickVideoFromFeedForSlot(${paneKey})">
+                <span>🔄</span><span>Cari Video Lain</span>
+              </button>
+            ` : ''}
+          </div>
+
+          <!-- Comments / Live Chat Teaser Box -->
+          <div class="yt-comments-teaser" onclick="openSheet(${paneKey}, 'comments', event)">
+            <div class="yt-comments-head">
+              <span>${v.isLive ? '💬 Live Chat' : `💬 Comments · ${v.commentsCount}`}</span>
+              <span style="color:var(--text-sec);">Buka ›</span>
+            </div>
+            <div class="yt-comments-preview truncate">
+              <b>${v.sampleComments[0].user}</b> ${v.sampleComments[0].text}
+            </div>
+          </div>
+
+          <!-- Up Next / Related Videos List -->
+          <div class="yt-upnext-header">
+            <span class="yt-upnext-title">Up Next ${isDual ? `di Screen ${paneKey}` : ''}</span>
+            <span style="font-size:11px; color:var(--text-sec);">Tap untuk putar di layar ini</span>
+          </div>
+
+          ${relatedVideos.map(rel => `
+            <div class="yt-related-item" onclick="loadVideoIntoPane(${paneKey}, '${rel.id}')">
+              <div class="yt-related-thumb" style="background:${rel.bg}">
+                <span>${rel.icon}</span>
+                <span class="duration-tag">${rel.durationLabel}</span>
+              </div>
+              <div class="yt-related-meta">
+                <div class="yt-related-name">${rel.title}</div>
+                <div class="yt-related-sub">${rel.channel} · ${rel.views}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        ${sheetHtml}
+      `;
+    }
+
+    /* ============================================================================
+       RENDER FUNCTIONS
+       ============================================================================ */
+    function renderFocusIndicatorsOnly() {
+      const m1 = document.getElementById('dualPaneMount1');
+      const m2 = document.getElementById('dualPaneMount2');
+      const order = state.swapped ? [2, 1] : [1, 2];
+      if (m1) {
+        m1.classList.toggle('focused-t1', order[0] === 1 && state.focusedSlot === 1);
+        m1.classList.toggle('focused-t2', order[0] === 2 && state.focusedSlot === 2);
+      }
+      if (m2) {
+        m2.classList.toggle('focused-t1', order[1] === 1 && state.focusedSlot === 1);
+        m2.classList.toggle('focused-t2', order[1] === 2 && state.focusedSlot === 2);
+      }
+      const focusTxt = document.getElementById('dualFocusIndicator');
+      if (focusTxt) focusTxt.textContent = `Fokus: Screen ${state.focusedSlot}`;
+    }
+
+    function renderWatchPanes() {
+      // Single Watch Screen
+      const singleMount = document.getElementById('singleWatchMount');
+      if (singleMount) {
+        singleMount.classList.toggle('pane-fullscreen', state.singlePane.fullscreen);
+        singleMount.innerHTML = buildWatchPaneHtml(0);
+      }
+
+      // Dual Watch Screens (2 full Watch Screens)
+      const order = state.swapped ? [2, 1] : [1, 2];
+      const m1 = document.getElementById('dualPaneMount1');
+      const m2 = document.getElementById('dualPaneMount2');
+
+      if (m1 && m2) {
+        const k1 = order[0];
+        const k2 = order[1];
+        m1.className = `yt-watch-pane ${state.focusedSlot === k1 ? 'focused-t' + k1 : ''} ${state.panes[k1].fullscreen ? 'pane-fullscreen' : ''}`;
+        m2.className = `yt-watch-pane ${state.focusedSlot === k2 ? 'focused-t' + k2 : ''} ${state.panes[k2].fullscreen ? 'pane-fullscreen' : ''}`;
+        m1.innerHTML = buildWatchPaneHtml(k1);
+        m2.innerHTML = buildWatchPaneHtml(k2);
+      }
+
+      const audioBtn = document.getElementById('dualAudioModeBtn');
+      if (audioBtn) {
+        audioBtn.textContent = state.audioPolicy === 'mix' ? '🔊 Audio: Mix (2x)' : '🔊 Audio: Focus';
+        audioBtn.classList.toggle('active', state.audioPolicy === 'mix');
+      }
+      const focusTxt = document.getElementById('dualFocusIndicator');
+      if (focusTxt) focusTxt.textContent = `Fokus: Screen ${state.focusedSlot}`;
+    }
+
+    function openVideoFromFeedById(id) {
+      const v = VIDEOS.find(x => x.id === id);
+      if (!v) return;
       if (!state.dualMode) {
-        state.singleVideo = video;
-        state.singlePlaying = true;
+        loadVideoIntoPane(0, id);
         state.screen = 'single';
         render();
         return;
       }
-      const t = state.browseTarget;
-      state.slots[t].video = video;
-      state.slots[t].playing = true;
-      state.slots[t].sec = 15;
-      state.focusedSlot = t;
-      if (state.audioPolicy === 'focus') {
-        state.slots[1].muted = t !== 1;
-        state.slots[2].muted = t !== 2;
-      }
+      const target = state.browseTarget;
+      loadVideoIntoPane(target, id);
       state.screen = 'dual';
       render();
-      showToast(`Video dimuat ke Tab ${t}`);
     }
 
-    function renderFeed() {
+    function renderFeedAndMe() {
       const grid = document.getElementById('homeFeedGrid');
       const hint = document.getElementById('homeHintText');
       if (state.dualMode) {
-        hint.innerHTML = `Dual Mode AKTIF — Ketuk video untuk memuat ke <b style="color:${state.browseTarget === 1 ? 'var(--tab1)' : 'var(--tab2)'}">Tab ${state.browseTarget}</b> (atau ganti target di strip atas).`;
+        hint.innerHTML = `Dual Mode AKTIF — Ketuk video untuk memuat ke <b style="color:${state.browseTarget === 1 ? 'var(--tab1)' : 'var(--tab2)'}">Screen ${state.browseTarget}</b>.`;
       } else {
-        hint.textContent = 'Mode Normal — Ketuk video untuk memutar 1 video penuh.';
+        hint.textContent = 'Mode Normal — Ketuk video untuk membuka 1 Watch Screen.';
       }
 
       grid.innerHTML = VIDEOS.map(v => {
-        let tag = '';
+        let badge = '';
         if (state.dualMode) {
-          if (state.slots[1].video.id === v.id) {
-            tag = `<span class="slot-assigned-tag" style="background:var(--tab1)">TAB 1</span>`;
-          } else if (state.slots[2].video.id === v.id) {
-            tag = `<span class="slot-assigned-tag" style="background:var(--tab2)">TAB 2</span>`;
+          if (state.panes[1].video.id === v.id) {
+            badge = `<span class="slot-assigned-tag" style="background:var(--tab1)">SCREEN 1</span>`;
+          } else if (state.panes[2].video.id === v.id) {
+            badge = `<span class="slot-assigned-tag" style="background:var(--tab2)">SCREEN 2</span>`;
           }
         }
         return `
           <div class="video-card" onclick="openVideoFromFeedById('${v.id}')">
             <div class="thumb-box">
-              <div class="thumb-art" style="background:${v.bg}">${v.icon}${tag}<span class="duration-tag">${v.duration}</span></div>
+              <div class="thumb-art" style="background:${v.bg}">${v.icon}${badge}<span class="duration-tag">${v.durationLabel}</span></div>
             </div>
             <div class="card-meta">
               <div class="avatar">${v.channel[0]}</div>
@@ -1742,7 +2833,7 @@
       document.getElementById('meHistoryRow').innerHTML = VIDEOS.slice(0, 4).map(v => `
         <div class="history-card" onclick="openVideoFromFeedById('${v.id}')" style="cursor:pointer;">
           <div class="thumb-box" style="border-radius:10px;">
-            <div class="thumb-art" style="background:${v.bg}; font-size:22px;">${v.icon}<span class="duration-tag">${v.duration}</span></div>
+            <div class="thumb-art" style="background:${v.bg}; font-size:22px;">${v.icon}<span class="duration-tag">${v.durationLabel}</span></div>
           </div>
           <div style="font-size:12px; font-weight:600; margin-top:6px;" class="truncate">${v.title}</div>
           <div style="font-size:11px; color:var(--text-sec);" class="truncate">${v.channel}</div>
@@ -1750,154 +2841,48 @@
       `).join('');
     }
 
-    function openVideoFromFeedById(id) {
-      const v = VIDEOS.find(x => x.id === id);
-      if (v) openVideoFromFeed(v);
-    }
-
-    function renderSingle() {
-      const v = state.singleVideo;
-      const canvas = document.getElementById('singleCanvas');
-      canvas.style.background = v.bg;
-      canvas.classList.toggle('paused', !state.singlePlaying);
-      document.getElementById('singleCanvasTitle').textContent = v.title;
-      document.getElementById('singleTitleText').textContent = v.title;
-      document.getElementById('singleChannelText').textContent = `${v.channel} · ${v.views}`;
-      document.getElementById('singleTime').textContent = formatTime(state.singleSec, v.duration);
-      document.getElementById('singleProg').style.width = `${(state.singleSec % 100)}%`;
-
-      document.getElementById('singleRelatedList').innerHTML = VIDEOS.filter(x => x.id !== v.id).slice(0, 4).map(x => `
-        <div class="related-mini" onclick="openVideoFromFeedById('${x.id}')">
-          <div class="related-thumb" style="background:${x.bg}">${x.icon}</div>
-          <div style="min-width:0;">
-            <div style="font-size:12px; font-weight:600;" class="truncate">${x.title}</div>
-            <div style="font-size:11px; color:var(--text-sec);">${x.channel}</div>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    function buildSlotDetailHtml(slotId) {
-      const s = state.slots[slotId];
-      const v = s.video;
-      const others = VIDEOS.filter(x => x.id !== v.id).slice(0, 3);
-      return `
-        <div>
-          <div style="font-size:14px; font-weight:700; line-height:1.3;">${v.title}</div>
-          <div style="font-size:11px; color:var(--text-sec); margin-top:3px;">${v.channel} · ${v.views}</div>
-        </div>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button class="yt-pill" onclick="replaceSlot(${slotId})">Ganti video Tab ${slotId}</button>
-          <button class="yt-pill" onclick="toggleSlotMute(${slotId})">${s.muted ? '🔇 Unmute' : '🔊 Mute'}</button>
-        </div>
-        <div style="font-size:12px; font-weight:700; color:var(--text-sec); margin-top:2px;">Up Next untuk Tab ${slotId}</div>
-        ${others.map(o => `
-          <div class="related-mini" onclick="loadIntoSlot(${slotId}, '${o.id}')">
-            <div class="related-thumb" style="background:${o.bg}">${o.icon}</div>
-            <div style="min-width:0; flex:1;">
-              <div style="font-size:12px; font-weight:600;" class="truncate">${o.title}</div>
-              <div style="font-size:11px; color:var(--text-sec);">${o.channel} · ${o.duration}</div>
-            </div>
-          </div>
-        `).join('')}
-      `;
-    }
-
-    function loadIntoSlot(slotId, videoId) {
-      const v = VIDEOS.find(x => x.id === videoId);
-      if (!v) return;
-      state.slots[slotId].video = v;
-      state.slots[slotId].playing = true;
-      state.slots[slotId].sec = 10;
-      renderDual();
-      showToast(`Tab ${slotId} memutar: ${v.channel}`);
-    }
-
-    function renderDual() {
-      [1, 2].forEach(id => {
-        const s = state.slots[id];
-        const v = s.video;
-        const card = document.getElementById(`slotCard${id}`);
-        card.classList.toggle('focused', state.focusedSlot === id);
-
-        document.getElementById(`slotTitle${id}`).textContent = v.title;
-        const canvas = document.getElementById(`canvas${id}`);
-        canvas.style.background = v.bg;
-        canvas.classList.toggle('paused', !s.playing);
-        document.getElementById(`canvasTitle${id}`).textContent = v.title;
-        document.getElementById(`canvasStatus${id}`).textContent =
-          `${s.playing ? '▶ Playing' : '⏸ Paused'} · 720p${s.muted ? ' (Muted)' : ' (Audio ON)'}`;
-
-        document.getElementById(`time${id}`).textContent = formatTime(s.sec, v.duration);
-        document.getElementById(`prog${id}`).style.width = `${(s.sec % 95) + 5}%`;
-
-        document.getElementById(`playBtn${id}`).textContent = s.playing ? '⏸ Pause' : '▶ Play';
-        const muteBtn = document.getElementById(`muteBtn${id}`);
-        muteBtn.textContent = s.muted ? '🔇 Muted' : '🔊 Audio';
-        muteBtn.classList.toggle('muted', s.muted);
-
-        document.getElementById(`tabletDetail${id}`).innerHTML = buildSlotDetailHtml(id);
-      });
-
-      document.getElementById('mobFocusBtn1').classList.toggle('active', state.focusedSlot === 1);
-      document.getElementById('mobFocusBtn2').classList.toggle('active', state.focusedSlot === 2);
-      document.getElementById('mobileFocusBody').innerHTML = buildSlotDetailHtml(state.focusedSlot);
-
-      const mixBtn = document.getElementById('audioMixBtn');
-      mixBtn.textContent = state.audioPolicy === 'mix' ? '🔊 Mix Audio' : '🔊 Focus Audio';
-      mixBtn.classList.toggle('active', state.audioPolicy === 'mix');
-    }
-
     function render() {
-      // Screens
       ['home', 'me', 'single', 'dual'].forEach(sc => {
         document.getElementById(`screen-${sc}`).classList.toggle('active', state.screen === sc);
       });
+
+      // Top bar hidden when in watch or dual watch so the 2 watch screens get full height
+      const inWatch = state.screen === 'dual' || state.screen === 'single';
+      document.getElementById('appTopBar').classList.toggle('hidden', inWatch);
+
+      // Simulator top quick jump active buttons
+      document.getElementById('btnNavDual').classList.toggle('active', state.screen === 'dual');
+      document.getElementById('btnNavSingle').classList.toggle('active', state.screen === 'single');
+      document.getElementById('btnNavHome').classList.toggle('active', state.screen === 'home');
+      document.getElementById('btnNavMe').classList.toggle('active', state.screen === 'me');
 
       // Nav active state
       document.querySelectorAll('.nav-btn, .rail-item').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.nav === state.screen);
       });
 
-      // Dual Mode UI mutations
       document.getElementById('meDualCard').classList.toggle('enabled', state.dualMode);
       document.getElementById('dualModeSwitch').classList.toggle('on', state.dualMode);
       document.getElementById('bottomDualBtn').style.display = state.dualMode ? 'flex' : 'none';
       document.getElementById('railDualBtn').style.display = state.dualMode ? 'flex' : 'none';
-      document.getElementById('topModeChip').style.display = (state.dualMode && state.screen !== 'dual') ? 'inline-flex' : 'none';
+      document.getElementById('topModeChip').style.display = (state.dualMode && !inWatch) ? 'inline-flex' : 'none';
 
       const browsing = state.screen === 'home' || state.screen === 'me';
       document.getElementById('dualBrowseStrip').classList.toggle('show', state.dualMode && browsing);
-      document.getElementById('dualMiniBar').classList.toggle('show', state.dualMode && state.device === 'mobile' && browsing);
+      document.getElementById('dualMiniBar').classList.toggle('show', state.dualMode && browsing);
 
       document.getElementById('targetBtn1').classList.toggle('active', state.browseTarget === 1);
       document.getElementById('targetBtn2').classList.toggle('active', state.browseTarget === 2);
-      document.getElementById('targetLabel1').textContent = `Tab 1: ${state.slots[1].video.channel}`;
-      document.getElementById('targetLabel2').textContent = `Tab 2: ${state.slots[2].video.channel}`;
-      document.getElementById('miniLabel1').textContent = `${state.slots[1].playing ? '▶' : '⏸'} ${state.slots[1].video.title}`;
-      document.getElementById('miniLabel2').textContent = `${state.slots[2].playing ? '▶' : '⏸'} ${state.slots[2].video.title}`;
+      document.getElementById('targetLabel1').textContent = `Screen 1: ${state.panes[1].video.channel}`;
+      document.getElementById('targetLabel2').textContent = `Screen 2: ${state.panes[2].video.channel}`;
+      document.getElementById('miniLabel1').textContent = `${state.panes[1].playing ? '▶' : '⏸'} ${state.panes[1].resolution} · ${state.panes[1].video.title}`;
+      document.getElementById('miniLabel2').textContent = `${state.panes[2].playing ? '▶' : '⏸'} ${state.panes[2].resolution} · ${state.panes[2].video.title}`;
 
-      // Outer Simulator Badges
       const badge = document.getElementById('simModeBadge');
-      badge.textContent = state.dualMode ? 'DUAL MODE ON' : 'NORMAL MODE';
-      badge.style.background = state.dualMode ? 'rgba(62,166,255,0.2)' : 'rgba(52,199,123,0.18)';
-      badge.style.color = state.dualMode ? '#8fd0ff' : '#34c77b';
+      badge.textContent = state.dualMode ? 'DUAL MODE ON (2 WATCH SCREENS)' : 'NORMAL MODE (1 WATCH SCREEN)';
 
-      document.getElementById('statusModeText').textContent =
-        state.dualMode ? 'FlufPlay · Dual Mode (2x)' : 'FlufPlay · Normal';
-
-      const ram = document.getElementById('ramIndicator');
-      if (state.dualMode) {
-        ram.classList.add('warn');
-        ram.innerHTML = '<span>RAM ~155 MB (2 ExoPlayer) vs Brave ~710 MB</span>';
-      } else {
-        ram.classList.remove('warn');
-        ram.innerHTML = '<span>RAM ~115 MB (1 ExoPlayer)</span>';
-      }
-
-      renderFeed();
-      renderSingle();
-      renderDual();
+      renderFeedAndMe();
+      renderWatchPanes();
     }
 
     let toastTimer = null;
@@ -1909,26 +2894,26 @@
       toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
     }
 
-    // Simulasi kedua video berjalan bersamaan secara real-time
+    // Real-time playback ticker without destroying open sheets or scroll positions
     setInterval(() => {
-      if (!state.dualMode && state.singlePlaying) {
-        state.singleSec += 1;
-        if (state.screen === 'single') {
-          document.getElementById('singleTime').textContent = formatTime(state.singleSec, state.singleVideo.duration);
-          document.getElementById('singleProg').style.width = `${(state.singleSec % 95) + 5}%`;
+      [0, 1, 2].forEach(k => {
+        const p = getPane(k);
+        if (p.playing && !p.video.isLive) {
+          p.sec = (p.sec + 1) % Math.max(1, p.video.durationSec);
+          const pct = Math.min(100, Math.max(2, (p.sec / p.video.durationSec) * 100));
+          const buf = Math.min(100, pct + 18);
+          const clk = document.getElementById(`clockTxt_${k}`);
+          if (clk) clk.textContent = formatClock(p.sec);
+          const pb = document.getElementById(`playBar_${k}`);
+          if (pb) pb.style.width = `${pct}%`;
+          const tb = document.getElementById(`thumbBar_${k}`);
+          if (tb) tb.style.left = `${pct}%`;
+          const bb = document.getElementById(`bufBar_${k}`);
+          if (bb) bb.style.width = `${buf}%`;
+          const th = document.getElementById(`thinBar_${k}`);
+          if (th) th.style.width = `${pct}%`;
         }
-      }
-      if (state.dualMode) {
-        [1, 2].forEach(id => {
-          if (state.slots[id].playing) {
-            state.slots[id].sec += 1;
-            if (state.screen === 'dual') {
-              document.getElementById(`time${id}`).textContent = formatTime(state.slots[id].sec, state.slots[id].video.duration);
-              document.getElementById(`prog${id}`).style.width = `${(state.slots[id].sec % 95) + 5}%`;
-            }
-          }
-        });
-      }
+      });
     }, 1000);
 
     render();
