@@ -679,8 +679,8 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Video link", info.url))
         android.widget.Toast.makeText(context, "Link copied", android.widget.Toast.LENGTH_SHORT).show()
     }
-    fun clipVideoLink(info: StreamInfo) {
-        val sec = (player.currentPosition / 1000L).coerceAtLeast(0L)
+    fun clipVideoLink(info: StreamInfo, targetPlayer: ExoPlayer = player) {
+        val sec = (targetPlayer.currentPosition / 1000L).coerceAtLeast(0L)
         val m = sec / 60
         val s = sec % 60
         val timeLabel = "%02d:%02d".format(m, s)
@@ -2788,6 +2788,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 primaryPlayer = player,
                 secondaryPlayer = sec,
                 maxVideoHeight = maxVideoHeight,
+                autoplay = autoplay,
+                onAutoplayChange = { autoplay = it; watchPrefs.edit().putBoolean("autoplay", it).apply() },
+                onSetMaxVideoHeight = { setMaxVideoHeightPreference(it) },
                 scope = scope,
                 onPickVideoForSlot = { slotId ->
                     dualController.pauseForOverlay(player, PlaybackSessionHost.currentSecondaryPlayer())
@@ -2796,6 +2799,31 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     dualWatchOpen = false
                     mainTab = "home"
                 },
+                onOpenChannel = { url ->
+                    if (url.isNotBlank()) {
+                        dualWatchOpen = false
+                        openChannel(url)
+                    }
+                },
+                onOpenLink = { info, url ->
+                    val uri = runCatching { Uri.parse(if (url.startsWith("/")) "https://www.youtube.com$url" else url) }.getOrNull()
+                    val host = uri?.host.orEmpty()
+                    val path = uri?.path.orEmpty()
+                    val isInAppNav = host.endsWith("youtu.be") || (host.contains("youtube.com") && (
+                        path == "/playlist" || path == "/watch" || path.startsWith("/shorts/") ||
+                            path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/c/") || path.startsWith("/user/")
+                    ))
+                    if (isInAppNav) dualWatchOpen = false
+                    openLink(info, url)
+                },
+                onShareVideo = { info -> shareVideo(info) },
+                onCopyVideoLink = { info -> copyVideoLink(info) },
+                onClipVideo = { info, slotPlayer -> clipVideoLink(info, slotPlayer) },
+                onRateWatch = { info, delta -> rateWatch(info, delta) },
+                onSaveWatch = { info -> saveWatch(info) },
+                onSubscribeWatch = { info, sub -> subscribeWatch(info, sub) },
+                onNotificationPreference = { channelId, pref -> setChannelNotificationPref(channelId, pref) },
+                onStartDownload = { info, height, audio -> startDownload(info, height, audio) },
                 onClose = {
                     dualController.pauseForOverlay(player, PlaybackSessionHost.currentSecondaryPlayer())
                     dualWatchOpen = false

@@ -1,5 +1,7 @@
 package id.flufclip.player
 
+import android.content.Intent
+import android.net.Uri
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -14,8 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
@@ -24,32 +25,35 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 
 private val Tab1Color = CallToActionBlue
 private val Tab2Color = MembershipSelectedTint
+private val SupportedSubtitleFormats = listOf("vtt", "ttml", "srt")
 
 @Composable
 internal fun DualWatchScreen(
@@ -57,16 +61,33 @@ internal fun DualWatchScreen(
     primaryPlayer: ExoPlayer,
     secondaryPlayer: ExoPlayer?,
     maxVideoHeight: Int,
+    autoplay: Boolean,
+    onAutoplayChange: (Boolean) -> Unit,
+    onSetMaxVideoHeight: (Int) -> Unit,
     scope: CoroutineScope,
     onPickVideoForSlot: (Int) -> Unit,
+    onOpenChannel: (String) -> Unit,
+    onOpenLink: (StreamInfo, String) -> Unit,
+    onShareVideo: (StreamInfo) -> Unit,
+    onCopyVideoLink: (StreamInfo) -> Unit,
+    onClipVideo: (StreamInfo, ExoPlayer) -> Unit,
+    onRateWatch: (StreamInfo, Int) -> Unit,
+    onSaveWatch: (StreamInfo) -> Unit,
+    onSubscribeWatch: (StreamInfo, Boolean) -> Unit,
+    onNotificationPreference: (String, NotificationPreference) -> Unit,
+    onStartDownload: (StreamInfo, Int, Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val model = controller.model
-    val slot1 = model.slot1
-    val slot2 = model.slot2
 
-    BackHandler { onClose() }
+    BackHandler {
+        if (model.fullscreenSlot != null) {
+            model.updateFullscreenSlot(null)
+        } else {
+            onClose()
+        }
+    }
 
     LaunchedEffect(primaryPlayer, secondaryPlayer) {
         controller.syncAudio(primaryPlayer, secondaryPlayer)
@@ -76,7 +97,7 @@ internal fun DualWatchScreen(
 
     fun playerFor(slotId: Int): ExoPlayer? = if (slotId == 2) secondaryPlayer else primaryPlayer
 
-    fun loadRelated(slotId: Int, item: StreamInfoItem, forceRefresh: Boolean = false) {
+    fun loadIntoSlot(slotId: Int, item: StreamInfoItem, forceRefresh: Boolean = false) {
         controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer())
         controller.loadIntoSlot(
             slotId = slotId,
@@ -90,6 +111,61 @@ internal fun DualWatchScreen(
         )
     }
 
+    fun retrySlot(slotId: Int) {
+        controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer())
+        val resumeMs = playerFor(slotId)?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        controller.retrySlot(
+            slotId = slotId,
+            context = context,
+            scope = scope,
+            maxVideoHeight = maxVideoHeight,
+            primary = primaryPlayer,
+            secondaryProvider = { PlaybackSessionHost.obtainSecondaryPlayer(context) },
+            resumeMs = resumeMs,
+        )
+    }
+
+    @Composable
+    fun renderPane(slotId: Int, paneFullscreen: Boolean, wide: Boolean, paneModifier: Modifier) {
+        val slot = model.slotOf(slotId)
+        val slotPlayer = playerFor(slotId)
+        DualWatchPane(
+            slot = slot,
+            slotPlayer = slotPlayer,
+            trackState = controller.trackStateFor(slotId),
+            focused = model.focusedSlot == slotId,
+            wide = wide,
+            paneFullscreen = paneFullscreen,
+            maxVideoHeight = maxVideoHeight,
+            autoplay = autoplay,
+            onAutoplayChange = onAutoplayChange,
+            onSetMaxVideoHeight = onSetMaxVideoHeight,
+            onFocus = { controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
+            onToggleMute = { controller.toggleAudioForSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
+            onLockSlot = { locked -> model.setLocked(slotId, locked) },
+            onToggleFullscreen = {
+                model.updateFullscreenSlot(if (model.fullscreenSlot == slotId) null else slotId)
+            },
+            onClose = onClose,
+            onPickVideo = { onPickVideoForSlot(slotId) },
+            onRetry = {
+                if (slot.item != null || slot.info != null) retrySlot(slotId) else onPickVideoForSlot(slotId)
+            },
+            onSelectRelated = { related -> loadIntoSlot(slotId, related) },
+            onOpenChannel = onOpenChannel,
+            onOpenLink = onOpenLink,
+            onShareVideo = onShareVideo,
+            onCopyVideoLink = onCopyVideoLink,
+            onClipVideo = onClipVideo,
+            onRateWatch = onRateWatch,
+            onSaveWatch = onSaveWatch,
+            onSubscribeWatch = onSubscribeWatch,
+            onNotificationPreference = onNotificationPreference,
+            onStartDownload = onStartDownload,
+            modifier = paneModifier,
+        )
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -98,146 +174,65 @@ internal fun DualWatchScreen(
             .navigationBarsPadding(),
     ) {
         val wide = isWideWatchLayout(maxWidth, maxHeight)
-        val containerHeight = maxHeight
+        val fsSlot = model.fullscreenSlot
 
         Column(modifier = Modifier.fillMaxSize()) {
-            DualWorkspaceBar(
-                wide = wide,
-                audioPolicy = model.audioPolicy,
-                focusedSlot = model.focusedSlot,
-                onBack = onClose,
-                onSwap = { model.swapSlots() },
-                onToggleAudioPolicy = {
-                    val next = if (model.audioPolicy == "focus") "mix" else "focus"
-                    controller.setAudioPolicy(next, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer())
-                },
-                onPickFocused = { onPickVideoForSlot(model.focusedSlot) },
-            )
+            if (fsSlot == null) {
+                DualWorkspaceBar(
+                    wide = wide,
+                    audioPolicy = model.audioPolicy,
+                    focusedSlot = model.focusedSlot,
+                    onBack = onClose,
+                    onSwap = { model.swapSlots() },
+                    onToggleAudioPolicy = {
+                        val next = if (model.audioPolicy == "focus") "mix" else "focus"
+                        controller.setAudioPolicy(next, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer())
+                    },
+                )
+                HorizontalDivider(thickness = 1.dp, color = Color(0xFF272727))
+            }
 
-            if (wide) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    orderedIds.forEach { slotId ->
+            if (fsSlot != null) {
+                key(fsSlot) {
+                    renderPane(
+                        slotId = fsSlot,
+                        paneFullscreen = true,
+                        wide = wide,
+                        paneModifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else if (wide) {
+                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    orderedIds.forEachIndexed { index, slotId ->
+                        if (index > 0) {
+                            VerticalDivider(thickness = 1.dp, color = Color(0xFF272727))
+                        }
                         key(slotId) {
-                            val slot = model.slotOf(slotId)
-                            val slotPlayer = playerFor(slotId)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF141416))
-                                    .border(
-                                        width = if (model.focusedSlot == slotId) 1.5.dp else 1.dp,
-                                        color = if (model.focusedSlot == slotId) slotAccent(slotId) else Color(0xFF272727),
-                                        shape = RoundedCornerShape(14.dp),
-                                    ),
-                            ) {
-                                DualSlotViewportCard(
-                                    slot = slot,
-                                    player = slotPlayer,
-                                    focused = model.focusedSlot == slotId,
-                                    viewportHeight = null,
-                                    onFocus = { controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
-                                    onToggleMute = { controller.toggleAudioForSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
-                                    onPickVideo = { onPickVideoForSlot(slotId) },
-                                    onRetry = {
-                                        slot.item?.let { loadRelated(slotId, it, forceRefresh = true) } ?: onPickVideoForSlot(slotId)
-                                    },
-                                )
-                                DualSlotDetailColumn(
-                                    slot = slot,
-                                    modifier = Modifier.weight(1f),
-                                    onPickVideo = { onPickVideoForSlot(slotId) },
-                                    onSelectRelated = { related -> loadRelated(slotId, related) },
-                                )
-                            }
+                            renderPane(
+                                slotId = slotId,
+                                paneFullscreen = false,
+                                wide = true,
+                                paneModifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
                         }
                     }
                 }
             } else {
-                val playerHeight = ((containerHeight - 250.dp) / 2f).coerceIn(144.dp, 200.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF0A0A0C))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    orderedIds.forEach { slotId ->
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    orderedIds.forEachIndexed { index, slotId ->
+                        if (index > 0) {
+                            HorizontalDivider(thickness = 1.5.dp, color = Color(0xFF272727))
+                        }
                         key(slotId) {
-                            val slot = model.slotOf(slotId)
-                            val slotPlayer = playerFor(slotId)
-                            DualSlotViewportCard(
-                                slot = slot,
-                                player = slotPlayer,
-                                focused = model.focusedSlot == slotId,
-                                viewportHeight = playerHeight,
-                                onFocus = { controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
-                                onToggleMute = { controller.toggleAudioForSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
-                                onPickVideo = { onPickVideoForSlot(slotId) },
-                                onRetry = {
-                                    slot.item?.let { loadRelated(slotId, it, forceRefresh = true) } ?: onPickVideoForSlot(slotId)
-                                },
+                            renderPane(
+                                slotId = slotId,
+                                paneFullscreen = false,
+                                wide = false,
+                                paneModifier = Modifier.weight(1f).fillMaxWidth(),
                             )
                         }
                     }
                 }
-                HorizontalDivider(thickness = 1.dp, color = Surface)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF141416))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    listOf(1, 2).forEach { slotId ->
-                        val selected = model.focusedSlot == slotId
-                        val accent = slotAccent(slotId)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) accent.copy(alpha = 0.2f) else Surface)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) accent else Color.Transparent,
-                                    shape = RoundedCornerShape(8.dp),
-                                )
-                                .clickable {
-                                    controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer())
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = "Detail Tab $slotId",
-                                color = if (selected) Color.White else TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = if (model.audioPolicy == "mix") "Audio: Mix" else "Audio: Focus",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                    )
-                }
-                val focused = model.slotOf(model.focusedSlot)
-                DualSlotDetailColumn(
-                    slot = focused,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    onPickVideo = { onPickVideoForSlot(focused.id) },
-                    onSelectRelated = { related -> loadRelated(focused.id, related) },
-                )
             }
         }
     }
@@ -251,17 +246,18 @@ private fun DualWorkspaceBar(
     onBack: () -> Unit,
     onSwap: () -> Unit,
     onToggleAudioPolicy: () -> Unit,
-    onPickFocused: () -> Unit,
 ) {
+    val focusAccent = slotAccent(focusedSlot)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(40.dp)
             .background(Color(0xFF14161B))
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
         }
         WorkspaceChip(
@@ -270,7 +266,7 @@ private fun DualWorkspaceBar(
                     imageVector = if (wide) Icons.Default.SwapHoriz else Icons.Default.SwapVert,
                     contentDescription = null,
                     tint = TextPrimary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             },
             label = "Swap",
@@ -283,7 +279,7 @@ private fun DualWorkspaceBar(
                     imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = null,
                     tint = if (audioPolicy == "mix") Tab1Color else TextPrimary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             },
             label = if (audioPolicy == "mix") "Mix Audio" else "Focus Audio",
@@ -291,12 +287,24 @@ private fun DualWorkspaceBar(
             onClick = onToggleAudioPolicy,
         )
         Spacer(Modifier.weight(1f))
-        WorkspaceChip(
-            icon = null,
-            label = "Ganti Tab $focusedSlot",
-            highlighted = false,
-            onClick = onPickFocused,
-        )
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(focusAccent.copy(alpha = 0.16f))
+                .border(1.dp, focusAccent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(focusAccent))
+            Text(
+                text = "Fokus: Screen $focusedSlot",
+                color = TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -317,9 +325,9 @@ private fun WorkspaceChip(
                 shape = RoundedCornerShape(8.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         icon?.invoke()
         Text(
@@ -333,415 +341,752 @@ private fun WorkspaceChip(
 }
 
 @Composable
-private fun DualSlotViewportCard(
+private fun DualWatchPane(
     slot: DualTabSlotState,
-    player: ExoPlayer?,
+    slotPlayer: ExoPlayer?,
+    trackState: PlaybackTrackState,
     focused: Boolean,
-    viewportHeight: Dp?,
+    wide: Boolean,
+    paneFullscreen: Boolean,
+    maxVideoHeight: Int,
+    autoplay: Boolean,
+    onAutoplayChange: (Boolean) -> Unit,
+    onSetMaxVideoHeight: (Int) -> Unit,
     onFocus: () -> Unit,
     onToggleMute: () -> Unit,
+    onLockSlot: (Boolean) -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onClose: () -> Unit,
     onPickVideo: () -> Unit,
     onRetry: () -> Unit,
+    onSelectRelated: (StreamInfoItem) -> Unit,
+    onOpenChannel: (String) -> Unit,
+    onOpenLink: (StreamInfo, String) -> Unit,
+    onShareVideo: (StreamInfo) -> Unit,
+    onCopyVideoLink: (StreamInfo) -> Unit,
+    onClipVideo: (StreamInfo, ExoPlayer) -> Unit,
+    onRateWatch: (StreamInfo, Int) -> Unit,
+    onSaveWatch: (StreamInfo) -> Unit,
+    onSubscribeWatch: (StreamInfo, Boolean) -> Unit,
+    onNotificationPreference: (String, NotificationPreference) -> Unit,
+    onStartDownload: (StreamInfo, Int, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val info = slot.info
     val accent = slotAccent(slot.id)
-    val cardModifier = if (viewportHeight != null) {
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF141416))
-            .border(
-                width = if (focused) 1.5.dp else 1.dp,
-                color = if (focused) accent else Surface,
-                shape = RoundedCornerShape(10.dp),
-            )
-            .clickable(onClick = onFocus)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onFocus)
+    val currentOnFocus by rememberUpdatedState(onFocus)
+
+    var showQuality by remember(slot.id) { mutableStateOf(false) }
+    var qualityInitialPage by remember(slot.id) { mutableStateOf("menu") }
+    var showDownloads by remember(slot.id) { mutableStateOf(false) }
+    var activePanel by remember(slot.id, info?.url) { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = activePanel != null && (focused || paneFullscreen)) {
+        activePanel = null
     }
 
-    Column(modifier = cardModifier) {
-        // Mini slot header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF1B1D22))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = "TAB ${slot.id}",
-                color = Color(0xFF06131C),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(accent)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-            Text(
-                text = slot.info?.name ?: slot.item?.name ?: "Slot kosong — pilih video",
-                color = TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "Ganti",
-                color = TextPrimary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Surface)
-                    .clickable(onClick = onPickVideo)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-        }
+    val isPostLive = info?.streamType == StreamType.POST_LIVE_STREAM ||
+        info?.streamType == StreamType.POST_LIVE_AUDIO_STREAM
+    val isLive = info?.isOngoingLive() == true
+    val comments = info?.let { rememberComments(it.url) }
+    val chatState = if (info != null && slotPlayer != null) {
+        rememberLiveChat(info.url, isLive, isPostLive, slotPlayer)
+    } else null
+    val recommendations = if (info != null) {
+        rememberWatchRecommendations(info, YouTubeAuth.sessionRevision)
+    } else emptyList()
+    val related = remember(recommendations, info?.url) {
+        recommendations
+            .filter { it.url != info?.url && !it.isShortFormContent }
+            .distinctBy { it.url }
+    }
 
-        val viewportModifier = if (viewportHeight != null) {
-            Modifier.fillMaxWidth().height(viewportHeight).background(Color.Black)
-        } else {
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
-        }
-
-        Box(modifier = viewportModifier) {
-            val hasMedia = slot.info != null || slot.item != null
-            if (hasMedia && player != null) {
-                var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
-                var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
-                var playbackState by remember(player) { mutableIntStateOf(player.playbackState) }
-                var positionMs by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
-                var durationMs by remember(player) { mutableLongStateOf(player.duration.coerceAtLeast(0L)) }
-
-                DisposableEffect(player) {
-                    val listener = object : Player.Listener {
-                        override fun onIsPlayingChanged(playing: Boolean) {
-                            isPlaying = playing
-                        }
-
-                        override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
-                            playWhenReady = pwr
-                        }
-
-                        override fun onPlaybackStateChanged(state: Int) {
-                            playbackState = state
-                            durationMs = player.duration.coerceAtLeast(0L)
-                        }
-                    }
-                    player.addListener(listener)
-                    isPlaying = player.isPlaying
-                    playWhenReady = player.playWhenReady
-                    playbackState = player.playbackState
-                    durationMs = player.duration.coerceAtLeast(0L)
-                    onDispose { player.removeListener(listener) }
-                }
-
-                LaunchedEffect(player, isPlaying, playWhenReady) {
-                    while (true) {
-                        positionMs = player.currentPosition.coerceAtLeast(0L)
-                        durationMs = player.duration.coerceAtLeast(0L)
-                        delay(if (isPlaying || playWhenReady) 500L else 1000L)
-                    }
-                }
-
-                AndroidView(
-                    factory = { ctx ->
-                        LayoutInflater.from(ctx).inflate(R.layout.floating_player, null) as PlayerView
-                    },
-                    update = { view ->
-                        view.useController = false
-                        if (view.player !== player) view.player = player
-                    },
-                    onRelease = { view ->
-                        view.player = null
-                    },
-                    modifier = Modifier.fillMaxSize(),
+    if (info != null) {
+        LaunchedEffect(info.url, YouTubeAuth.sessionRevision) {
+            val revision = YouTubeAuth.sessionRevision
+            if (!YouTubeAuth.isLoggedIn) return@LaunchedEffect
+            val videoId = info.id.ifBlank { videoKey(info.url) }
+            val channelId = Regex("/channel/(UC[\\w-]{22})").find(info.uploaderUrl.orEmpty())?.groupValues?.get(1)
+            val generation = Engagement.generation(videoId, channelId)
+            val snapshot = try { EngagementSource.fetch(videoId, revision) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+            if (snapshot != null) Engagement.refresh(videoId, snapshot, revision, generation, channelId)
+            val saveGeneration = Engagement.generation(videoId, channelId).save
+            val choices = try { AccountLibrary.choices(videoId) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+            if (choices != null && revision == YouTubeAuth.sessionRevision) {
+                Engagement.refresh(
+                    videoId,
+                    EngagementSnapshot(saved = choices.any { it.selected }),
+                    revision,
+                    EngagementGeneration(save = saveGeneration),
+                    channelId,
                 )
+            }
+        }
+    }
 
-                // Overlay controls bar at bottom
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
-                            ),
-                        )
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val isLive = slot.info?.isOngoingLive() == true
-                        val fraction = if (isLive || durationMs <= 0L) 1f else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp),
-                            color = if (isLive) Accent else accent,
-                            trackColor = Color.White.copy(alpha = 0.25f),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = if (isLive) "LIVE" else "${formatSlotTime(positionMs)} / ${formatSlotTime(durationMs)}",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val showPause = playWhenReady && playbackState != Player.STATE_ENDED && playbackState != Player.STATE_IDLE
-                                SlotMiniOverlayButton(
-                                    icon = if (showPause) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    label = if (showPause) "Pause" else "Play",
-                                    mutedStyle = false,
-                                    onClick = {
-                                        onFocus()
-                                        when {
-                                            player.playbackState == Player.STATE_ENDED -> {
-                                                player.seekTo(0L)
-                                                player.play()
-                                            }
-                                            player.mediaItemCount == 0 && slot.item != null -> onRetry()
-                                            player.playWhenReady -> player.pause()
-                                            else -> player.play()
-                                        }
-                                    },
-                                )
-                                SlotMiniOverlayButton(
-                                    icon = if (slot.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                    label = if (slot.muted) "Muted" else "Audio",
-                                    mutedStyle = slot.muted,
-                                    onClick = onToggleMute,
-                                )
+    val engagement = info?.let { streamInfo ->
+        val key = videoKey(streamInfo.url)
+        val channelId = Regex("/channel/(UC[\\w-]{22})").find(streamInfo.uploaderUrl.orEmpty())?.groupValues?.get(1)
+        val ratingState = Engagement.rating(key)
+        val subscriptionState = channelId?.let { Engagement.subscription(it) }
+        WatchEngagement(
+            rating = ratingState.value ?: 0,
+            saved = Engagement.saved(key).saved == true,
+            subscribed = subscriptionState?.subscribed == true,
+            onLike = { onFocus(); onRateWatch(streamInfo, 1) },
+            onDislike = { onFocus(); onRateWatch(streamInfo, -1) },
+            onSave = { onFocus(); onSaveWatch(streamInfo) },
+            onSubscribe = { onFocus(); onSubscribeWatch(streamInfo, true) },
+            onUnsubscribe = { onFocus(); onSubscribeWatch(streamInfo, false) },
+            likeDelta = ratingState.likeDelta,
+            ratingUncertain = ratingState.uncertain,
+            subscriptionUncertain = subscriptionState?.uncertain == true,
+            notificationPreference = subscriptionState?.notificationPreference ?: NotificationPreference.PERSONALIZED,
+            onNotificationPreference = { pref -> channelId?.let { onNotificationPreference(it, pref) } },
+        )
+    }
+
+    val handlePaneLink: (String) -> Unit = { url ->
+        val currentInfo = info
+        val seekSec = if (currentInfo != null) timestampSeconds(url, currentInfo.id) else null
+        if (seekSec != null && slotPlayer != null) {
+            onFocus()
+            slotPlayer.seekTo(seekSec * 1000L)
+            slotPlayer.play()
+        } else if (currentInfo != null) {
+            onOpenLink(currentInfo, url)
+        }
+    }
+
+    @Composable
+    fun PaneSubPanel(panelKind: String, panelModifier: Modifier) {
+        if (info == null || slotPlayer == null || comments == null || chatState == null || engagement == null) return
+        val dismissPanel = { activePanel = null }
+        val guardedModifier = panelModifier.pointerInput(Unit) { }
+        when (panelKind) {
+            "chapters" -> if (info.streamSegments.isNotEmpty()) {
+                ChaptersPanel(
+                    info = info,
+                    positionMs = { slotPlayer.currentPosition },
+                    draggable = false,
+                    onDismiss = dismissPanel,
+                    onSeek = { slotPlayer.seekTo(it * 1000L); slotPlayer.play() },
+                    modifier = guardedModifier,
+                    showHandle = false,
+                )
+            }
+            "description" -> DescriptionPanel(
+                info = info,
+                draggable = false,
+                onDismiss = dismissPanel,
+                onLink = handlePaneLink,
+                onSeek = { slotPlayer.seekTo(it * 1000L); slotPlayer.play() },
+                onChannel = { onOpenChannel(info.uploaderUrl.orEmpty()) },
+                modifier = guardedModifier,
+                showHandle = false,
+                onChapters = if (info.streamSegments.isNotEmpty()) { { activePanel = "chapters" } } else null,
+            )
+            "comments" -> CommentsPanel(
+                state = comments,
+                info = info,
+                draggable = false,
+                onDismiss = dismissPanel,
+                onLink = handlePaneLink,
+                onChannel = onOpenChannel,
+                modifier = guardedModifier,
+                showCount = true,
+                showHandle = false,
+            )
+            "chat" -> LiveChatPanel(
+                state = chatState,
+                draggable = false,
+                onDismiss = dismissPanel,
+                modifier = guardedModifier,
+                watchingCount = if (isLive) info.viewCount else 0L,
+                subscribed = engagement.subscribed,
+                onSubscribe = engagement.onSubscribe,
+            )
+        }
+    }
+
+    @Composable
+    fun PlayerViewport(vpModifier: Modifier) {
+        val hasMedia = slot.info != null || slot.item != null
+        Box(
+            modifier = vpModifier
+                .background(Color.Black)
+                .then(
+                    if (!paneFullscreen && focused) {
+                        Modifier.border(width = 1.5.dp, color = accent)
+                    } else Modifier
+                ),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(slot.id) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    currentOnFocus()
+                                }
                             }
                         }
+                    },
+            ) {
+                if (hasMedia && slotPlayer != null) {
+                    var playing by remember(slotPlayer) { mutableStateOf(slotPlayer.isPlaying) }
+                    var buffering by remember(slotPlayer) { mutableStateOf(slotPlayer.playbackState == Player.STATE_BUFFERING) }
+                    val currentAutoplay by rememberUpdatedState(autoplay)
+                    val currentNext by rememberUpdatedState(related.firstOrNull())
+                    val currentIsLive by rememberUpdatedState(isLive)
+                    val currentLoading by rememberUpdatedState(slot.loading)
+
+                    DisposableEffect(slotPlayer) {
+                        val listener = object : Player.Listener {
+                            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                                playing = isPlaying
+                            }
+
+                            override fun onPlaybackStateChanged(playbackState: Int) {
+                                buffering = playbackState == Player.STATE_BUFFERING
+                                if (playbackState == Player.STATE_ENDED &&
+                                    currentAutoplay &&
+                                    !currentIsLive &&
+                                    !currentLoading
+                                ) {
+                                    currentNext?.let(onSelectRelated)
+                                }
+                            }
+                        }
+                        slotPlayer.addListener(listener)
+                        playing = slotPlayer.isPlaying
+                        buffering = slotPlayer.playbackState == Player.STATE_BUFFERING
+                        onDispose { slotPlayer.removeListener(listener) }
                     }
-                }
-            } else if (!hasMedia) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(onClick = onPickVideo)
-                        .padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = "Tab ${slot.id} masih kosong",
-                        color = TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+
+                    AndroidView(
+                        factory = { ctx ->
+                            LayoutInflater.from(ctx).inflate(R.layout.floating_player, null) as PlayerView
+                        },
+                        update = { view ->
+                            view.useController = false
+                            if (view.player !== slotPlayer) view.player = slotPlayer
+                        },
+                        onRelease = { view ->
+                            view.player = null
+                        },
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Button(
-                        onClick = onPickVideo,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            contentColor = Color(0xFF06131C),
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text("Pilih Video", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+                    if (slot.locked) {
+                        var showUnlock by remember { mutableStateOf(true) }
+                        LaunchedEffect(showUnlock) {
+                            if (showUnlock) {
+                                delay(3000)
+                                showUnlock = false
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable { showUnlock = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (showUnlock) {
+                                TextButton(
+                                    onClick = { onLockSlot(false) },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    colors = ButtonDefaults.textButtonColors(
+                                        containerColor = Color.Black.copy(alpha = 0.75f),
+                                        contentColor = Color.White,
+                                    ),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Text("Screen locked · Tap to unlock")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val hasSubtitles = info?.subtitles?.any {
+                            it.isUrl && it.format?.suffix?.lowercase() in SupportedSubtitleFormats
+                        } == true
+                        val hasChat = isLive || (chatState?.hasChat == true)
+                        val fullscreenActions = if (!paneFullscreen || info == null || engagement == null) null else {
+                            FullscreenActions(
+                                rating = engagement.rating,
+                                saved = engagement.saved,
+                                onLike = engagement.onLike,
+                                onDislike = engagement.onDislike,
+                                onComments = { activePanel = "comments" },
+                                onSave = engagement.onSave,
+                                onShare = { onShareVideo(info) },
+                                onDownload = { showDownloads = true },
+                                onCopyLink = { onCopyVideoLink(info) },
+                                onOpenInYouTube = {
+                                    val key = info.id.ifBlank { videoKey(info.url) }
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$key")),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        PlayerControlsOverlay(
+                            player = slotPlayer,
+                            playing = playing,
+                            buffering = buffering,
+                            fullscreen = paneFullscreen,
+                            title = info?.name ?: slot.item?.name.orEmpty(),
+                            isLive = isLive,
+                            autoplay = autoplay,
+                            hasSubtitles = hasSubtitles,
+                            subtitlesEnabled = trackState.selectedSubtitle != null,
+                            previewFrames = info?.previewFrames.orEmpty(),
+                            segments = info?.streamSegments.orEmpty(),
+                            onBack = {
+                                if (paneFullscreen) onToggleFullscreen() else onClose()
+                            },
+                            onSettings = {
+                                onFocus()
+                                if (info != null) {
+                                    qualityInitialPage = "menu"
+                                    showQuality = true
+                                }
+                            },
+                            onAutoplay = {
+                                onFocus()
+                                onAutoplayChange(!autoplay)
+                            },
+                            onSubtitles = {
+                                onFocus()
+                                if (info != null) {
+                                    val subtitle = if (trackState.selectedSubtitle != null) null
+                                    else trackState.lastSubtitle ?: info.subtitles.firstOrNull {
+                                        it.isUrl && it.format?.suffix?.lowercase() in SupportedSubtitleFormats
+                                    }
+                                    trackState.changeSubtitle(slotPlayer, context, maxVideoHeight, info, subtitle)
+                                }
+                            },
+                            onFullscreen = {
+                                onFocus()
+                                onToggleFullscreen()
+                            },
+                            onPrevious = null,
+                            onNext = related.firstOrNull()?.let { next -> { onSelectRelated(next) } },
+                            hasChat = hasChat,
+                            showChatOverlay = activePanel == "chat",
+                            onToggleChatOverlay = if (paneFullscreen && hasChat) {
+                                { activePanel = if (activePanel == "chat") null else "chat" }
+                            } else null,
+                            channelName = info?.uploaderName,
+                            moreVideos = if (paneFullscreen) related.take(12) else emptyList(),
+                            onMoreVideo = if (paneFullscreen) { item -> onSelectRelated(item) } else null,
+                            onCast = null,
+                            actions = fullscreenActions,
+                            onChapters = if (info != null && info.streamSegments.isNotEmpty()) {
+                                {
+                                    onFocus()
+                                    activePanel = "chapters"
+                                }
+                            } else null,
+                            onRetryPlayback = {
+                                onFocus()
+                                onRetry()
+                            },
+                        )
                     }
-                }
-            }
-
-            if (slot.loading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.55f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(color = accent, modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
-                }
-            }
-
-            if (slot.error != null && !slot.loading) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.8f))
-                        .padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = slot.error,
-                        color = ErrorText,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Coba lagi",
-                        color = CallToActionBlue,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(onClick = onRetry),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SlotMiniOverlayButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    mutedStyle: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (mutedStyle) Accent.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.16f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(13.dp))
-        Text(text = label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun DualSlotDetailColumn(
-    slot: DualTabSlotState,
-    modifier: Modifier = Modifier,
-    onPickVideo: () -> Unit,
-    onSelectRelated: (StreamInfoItem) -> Unit,
-) {
-    val info = slot.info
-    val related = remember(info?.url) {
-        info?.relatedItems
-            ?.filterIsInstance<StreamInfoItem>()
-            ?.filter { it.url != info.url && !it.isShortFormContent }
-            ?.distinctBy { it.url }
-            ?.take(10)
-            .orEmpty()
-    }
-
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = info?.name ?: slot.item?.name ?: "Belum ada video di Tab ${slot.id}",
-                    color = TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val uploader = info?.uploaderName ?: slot.item?.uploaderName
-                if (!uploader.isNullOrBlank()) {
-                    Text(
-                        text = uploader,
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Ganti video Tab ${slot.id}",
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                } else if (!hasMedia) {
+                    Column(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Surface)
+                            .fillMaxSize()
                             .clickable(onClick = onPickVideo)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
-        }
-
-        if (related.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Up Next untuk Tab ${slot.id}",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            items(related, key = { "${slot.id}:${it.url}" }) { item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1B1B1E))
-                        .clickable { onSelectRelated(item) }
-                        .padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AsyncImage(
-                        model = item.thumbnails.maxByOrNull { it.width }?.url,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(96.dp)
-                            .height(54.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(SurfaceElevated),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         Text(
-                            text = item.name.orEmpty(),
+                            text = "Screen ${slot.id} masih kosong",
                             color = TextPrimary,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = onPickVideo,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = Color(0xFF06131C),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Text("Pilih Video", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (slot.loading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                    }
+                }
+
+                if (slot.error != null && !slot.loading) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.8f))
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = slot.error,
+                            color = ErrorText,
+                            fontSize = 11.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (!item.uploaderName.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Coba lagi",
+                            color = CallToActionBlue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable(onClick = onRetry),
+                        )
+                    }
+                }
+            }
+
+            // Screen badge + Quick Mute pill outside Initial focus wrapper to avoid focus/toggle race.
+            if (!slot.locked) {
+                val pillAlignment = if (paneFullscreen) Alignment.TopEnd else Alignment.TopStart
+                val pillPadding = when {
+                    paneFullscreen -> PaddingValues(top = 56.dp, end = 12.dp)
+                    hasMedia && slotPlayer != null -> PaddingValues(start = 46.dp, top = 7.dp)
+                    else -> PaddingValues(start = 10.dp, top = 8.dp)
+                }
+                Row(
+                    modifier = Modifier
+                        .align(pillAlignment)
+                        .padding(pillPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "SCREEN ${slot.id}",
+                        color = Color(0xFF06131C),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(accent.copy(alpha = 0.92f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    if (hasMedia && slotPlayer != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (slot.muted) Accent.copy(alpha = 0.6f)
+                                    else Color.Black.copy(alpha = 0.6f),
+                                )
+                                .clickable(onClick = onToggleMute)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (slot.muted) Icons.AutoMirrored.Filled.VolumeOff
+                                else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (slot.muted) "Unmute Screen ${slot.id}" else "Mute Screen ${slot.id}",
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp),
+                            )
                             Text(
-                                text = item.uploaderName,
-                                color = TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = if (slot.muted) "Mute" else "Audio",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.background(Background)) {
+        val paneMaxWidth = maxWidth
+        val paneMaxHeight = maxHeight
+        val fsPanel = activePanel?.takeIf {
+            paneFullscreen && (it != "chapters" || info?.streamSegments?.isNotEmpty() == true)
+        }
+        if (paneFullscreen) {
+            if (fsPanel != null && paneMaxWidth >= 560.dp) {
+                val panelWidth = minOf(320.dp, (paneMaxWidth * 0.42f).coerceAtLeast(240.dp))
+                Row(Modifier.fillMaxSize()) {
+                    PlayerViewport(Modifier.weight(1f).fillMaxHeight())
+                    VerticalDivider(thickness = 1.dp, color = Color(0xFF272727))
+                    PaneSubPanel(fsPanel, Modifier.width(panelWidth).fillMaxHeight())
+                }
+            } else if (fsPanel != null) {
+                Column(Modifier.fillMaxSize()) {
+                    PlayerViewport(Modifier.fillMaxWidth().aspectRatio(16f / 9f).heightIn(max = paneMaxHeight * 0.45f))
+                    PaneSubPanel(fsPanel, Modifier.fillMaxWidth().weight(1f))
+                }
+            } else {
+                PlayerViewport(Modifier.fillMaxSize())
+            }
+        } else {
+            val vpModifier = if (wide) {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .heightIn(max = (paneMaxHeight * 0.72f).coerceAtLeast(140.dp))
+            } else {
+                val playerHeight = (paneMaxHeight * 0.44f)
+                    .coerceIn(156.dp, 180.dp)
+                    .coerceAtMost((paneMaxHeight * 0.65f).coerceAtLeast(120.dp))
+                Modifier.fillMaxWidth().height(playerHeight)
+            }
+
+            Column(Modifier.fillMaxSize()) {
+                PlayerViewport(vpModifier)
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(slot.id) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                        currentOnFocus()
+                                    }
+                                }
+                            }
+                        },
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                    ) {
+                        if (info != null && slotPlayer != null && comments != null && chatState != null && engagement != null) {
+                            item(key = "details_${info.url}") {
+                                VideoDetails(
+                                    info = info,
+                                    comments = comments,
+                                    chatState = chatState,
+                                    error = slot.error,
+                                    onDownload = { onFocus(); showDownloads = true },
+                                    onChannel = { onOpenChannel(info.uploaderUrl.orEmpty()) },
+                                    onComments = { onFocus(); activePanel = "comments" },
+                                    onDescription = { onFocus(); activePanel = "description" },
+                                    onShare = { onShareVideo(info) },
+                                    onRemix = {},
+                                    onClip = { onClipVideo(info, slotPlayer) },
+                                    onCopy = { onCopyVideoLink(info) },
+                                    onChat = { onFocus(); activePanel = "chat" },
+                                    isLive = isLive,
+                                    engagement = engagement,
+                                    onChapters = if (info.streamSegments.isNotEmpty()) {
+                                        { onFocus(); activePanel = "chapters" }
+                                    } else null,
+                                    wide = false,
+                                    chatOpen = activePanel == "chat",
+                                )
+                            }
+                            item(key = "dual_actions_${slot.id}") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Ganti Video Screen ${slot.id}",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Surface)
+                                            .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
+                                            .clickable {
+                                                onFocus()
+                                                onPickVideo()
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                            if (related.isNotEmpty()) {
+                                item(key = "upnext_hdr_${slot.id}") {
+                                    Text(
+                                        text = "Up Next untuk Screen ${slot.id}",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                                items(related, key = { "${slot.id}:${it.url}" }) { item ->
+                                    VideoCard(
+                                        item = item,
+                                        resolveAvatar = false,
+                                        roundedThumbnail = true,
+                                        bottomPadding = 12.dp,
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        onChannel = onOpenChannel,
+                                    ) {
+                                        onSelectRelated(item)
+                                    }
+                                }
+                            }
+                        } else {
+                            item(key = "empty_info_${slot.id}") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = slot.item?.name ?: "Belum ada video di Screen ${slot.id}",
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val uploader = slot.item?.uploaderName
+                                    if (!uploader.isNullOrBlank()) {
+                                        Text(
+                                            text = uploader,
+                                            color = TextSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = if (slot.item != null) "Ganti Video Screen ${slot.id}" else "Pilih Video Screen ${slot.id}",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Surface)
+                                            .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
+                                            .clickable {
+                                                onFocus()
+                                                onPickVideo()
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    activePanel?.let { panelKind ->
+                        if (panelKind != "chapters" || info?.streamSegments?.isNotEmpty() == true) {
+                            PaneSubPanel(panelKind, Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQuality && info != null && slotPlayer != null) {
+        QualityDialog(
+            info = info,
+            selected = trackState.quality,
+            selectedAudio = trackState.selectedAudio,
+            selectedSubtitle = trackState.selectedSubtitle,
+            autoplay = autoplay,
+            maxHeight = maxVideoHeight,
+            player = slotPlayer,
+            initialPage = qualityInitialPage,
+            fullscreen = paneFullscreen,
+            qualityMode = trackState.qualityMode,
+            useManifestAudio = trackState.usesAdaptiveAudio(info),
+            onAudioPreference = { trackState.changePreferredAudio(slotPlayer, context, maxVideoHeight, info, it) },
+            onSelectManifestAudio = { group, indices ->
+                trackState.selectManifestAudio(slotPlayer, info, group, indices)
+                showQuality = false
+            },
+            onSelectEmbedded = { metadata ->
+                trackState.selectEmbeddedAudio(slotPlayer, context, maxVideoHeight, info, metadata)
+                showQuality = false
+            },
+            onQualityMode = { trackState.qualityMode = it },
+            onLock = {
+                onLockSlot(true)
+                showQuality = false
+            },
+            onMaxHeight = { height ->
+                onSetMaxVideoHeight(height)
+                if (trackState.quality == null && trackState.qualityMode == "auto") {
+                    slotPlayer.trackSelectionParameters = slotPlayer.trackSelectionParameters.buildUpon()
+                        .setMaxVideoSize(Int.MAX_VALUE, height)
+                        .build()
+                }
+            },
+            onAutoplay = onAutoplayChange,
+            onSubtitle = { subtitle ->
+                trackState.changeSubtitle(slotPlayer, context, maxVideoHeight, info, subtitle)
+            },
+            onDismiss = { showQuality = false },
+            onSelect = { stream ->
+                trackState.selectStreamQuality(slotPlayer, context, maxVideoHeight, info, stream)
+                showQuality = false
+            },
+            onSelectAudio = { audio ->
+                trackState.selectAudio(slotPlayer, context, maxVideoHeight, info, audio)
+                showQuality = false
+            },
+            forceBottomSheet = true,
+        )
+    }
+
+    if (showDownloads && info != null) {
+        DownloadDialog(
+            info = info,
+            onDismiss = { showDownloads = false },
+        ) { height, audio ->
+            showDownloads = false
+            onStartDownload(info, height, audio)
         }
     }
 }
 
 private fun slotAccent(slotId: Int): Color = if (slotId == 2) Tab2Color else Tab1Color
-
-private fun formatSlotTime(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val h = totalSec / 3600L
-    val m = (totalSec % 3600L) / 60L
-    val s = totalSec % 60L
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
-}
