@@ -3,9 +3,14 @@ android {
     namespace = "id.flufclip.player"
     compileSdk = 36
     defaultConfig { resourceConfigurations += listOf("en", "id"); applicationId = "id.flufclip.player"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "0.1.0" }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     buildFeatures { compose = true }
     packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/*.zip.so" } }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     kotlinOptions {
         jvmTarget = "17"
         freeCompilerArgs += listOf("-opt-in=androidx.media3.common.util.UnstableApi")
@@ -16,6 +21,7 @@ android {
     }
 }
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

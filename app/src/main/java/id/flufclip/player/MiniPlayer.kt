@@ -143,23 +143,17 @@ internal data class MiniLimits(val areaWidth: Float, val areaHeight: Float, val 
  * circular ripple, and the icons carry YouTube's soft drop shadow. The expand and ±10 s buttons exist in the layout but
  * this version never shows them: a tap on the video expands instead. Taps/drag/pinch go through [gestureModifier]. */
 @Composable internal fun MiniPlayerControls(player: ExoPlayer, playing: Boolean, buffering: Boolean, onClose: () -> Unit, gestureModifier: Modifier = Modifier, recovering: Boolean = false, onRetryPlayback: (() -> Unit)? = null) {
-    var fraction by remember { mutableFloatStateOf(0f) }
-    var ended by remember { mutableStateOf(false) }
+    var ended by remember(player) { mutableStateOf(player.playbackState == Player.STATE_ENDED) }
     var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayWhenReadyChanged(value: Boolean, reason: Int) { playWhenReady = value }
+            override fun onPlaybackStateChanged(playbackState: Int) { ended = playbackState == Player.STATE_ENDED }
         }
         player.addListener(listener)
+        ended = player.playbackState == Player.STATE_ENDED
+        playWhenReady = player.playWhenReady
         onDispose { player.removeListener(listener) }
-    }
-    LaunchedEffect(player) {
-        while (true) {
-            val duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
-            fraction = if (duration != null) (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
-            ended = player.playbackState == Player.STATE_ENDED
-            delay(250)
-        }
     }
     // scrim_overlay: full-size ytOverlayBackgroundMedium (black 60%), faded in by okz while the video is not playing.
     // playWhenReady rather than isPlaying, so buffering does not flash the scrim.
@@ -186,9 +180,30 @@ internal data class MiniLimits(val areaWidth: Float, val areaHeight: Float, val 
             if (recovering) androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
             else ShadowIcon(icon)
         }
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = .20f))) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Color(0xFFFF0000)))
+        MiniPlayerProgressBar(
+            player = player,
+            playing = playing,
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp)
+        )
+    }
+}
+
+@Composable private fun MiniPlayerProgressBar(player: ExoPlayer, playing: Boolean, modifier: Modifier = Modifier) {
+    var fraction by remember(player) { mutableFloatStateOf(0f) }
+    LaunchedEffect(player, playing) {
+        fun sync() {
+            val duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+            fraction = if (duration != null) (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
         }
+        sync()
+        while (playing) {
+            delay(500L)
+            sync()
+        }
+    }
+    Canvas(modifier.background(Color.White.copy(alpha = .20f))) {
+        val w = size.width * fraction
+        if (w > 0f) drawRect(Color(0xFFFF0000), size = androidx.compose.ui.geometry.Size(w, size.height))
     }
 }
 
@@ -214,8 +229,8 @@ internal data class MiniLimits(val areaWidth: Float, val areaHeight: Float, val 
 @Composable private fun ShadowIcon(id: Int) {
     val painter = painterResource(id)
     Box(Modifier.size(24.dp)) {
-        Image(painter, null, Modifier.fillMaxSize().offset(y = 1.dp).blur(2.dp, BlurredEdgeTreatment.Unbounded),
-            colorFilter = ColorFilter.tint(Color.Black.copy(alpha = 166 / 255f)))
+        Image(painter, null, Modifier.fillMaxSize().offset(y = 1.dp),
+            colorFilter = ColorFilter.tint(Color.Black.copy(alpha = 0.45f)))
         Image(painter, null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(Color.White))
     }
 }

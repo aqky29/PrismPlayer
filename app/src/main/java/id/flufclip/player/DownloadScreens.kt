@@ -68,9 +68,8 @@ internal fun DownloadsHome(downloads: List<SavedDownload>, state: DownloadState,
     }
     val filtered = downloads.filter { query.isBlank() || it.title.contains(query, true) || it.video.uploader.contains(query, true) }
     val bottomNavAutoHide = rememberBottomNavAutoHideState(search)
-    FrostedGlassBackdropHost(Modifier.fillMaxSize().bottomNavAutoHide(bottomNavAutoHide)) {
-        val glassBackdrop = LocalFrostedGlassBackdrop.current
-        Column(Modifier.fillMaxSize().frostedGlassSource(glassBackdrop)) {
+    Box(Modifier.fillMaxSize().background(Background).topAndHorizontalSafeInsets().bottomNavAutoHide(bottomNavAutoHide)) {
+        Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 if (search) TextField(query, { query = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Search downloads") })
@@ -78,7 +77,7 @@ internal fun DownloadsHome(downloads: List<SavedDownload>, state: DownloadState,
                 IconButton(onClick = { search = !search; if (!search) query = "" }) { Icon(Icons.Default.Search, "Search downloads") }
                 IconButton(onClick = { settings = true }) { Icon(painterResource(R.drawable.yt_settings), "Download settings", Modifier.size(24.dp)) }
             }
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp + navBarBottomPadding())) {
                 item { Text("Your downloads", Modifier.padding(horizontal = 16.dp, vertical = 16.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold) }
                 if (state.video != null && state.phase != DownloadPhase.COMPLETED) item {
                     DownloadingRow(state, onCancel = { context.startService(Intent(context, DownloadService::class.java).setAction("cancel")) })

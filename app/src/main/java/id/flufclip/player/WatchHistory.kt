@@ -340,7 +340,7 @@ private fun historyDateLabel(date: LocalDate?, today: LocalDate): String = when 
         confirmButton = { TextButton(onClick = { onClear(); confirmClear = false }) { Text("Delete") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
     )
-    Column(Modifier.fillMaxSize().background(Background).statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(Background).topAndHorizontalSafeInsets()) {
         Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (searching) { searching = false; query = "" } else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             if (searching) {
@@ -353,7 +353,7 @@ private fun historyDateLabel(date: LocalDate?, today: LocalDate): String = when 
                 IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search history") }
                 Box {
                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreHoriz, "History options") }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    FlufMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("Clear all watch history") }, enabled = videos.isNotEmpty(), onClick = { menuOpen = false; confirmClear = true })
                         if (onResetRecommendations != null) DropdownMenuItem(text = { Text("Reset hidden videos and channels") }, onClick = { menuOpen = false; onResetRecommendations() })
                     }
@@ -365,7 +365,7 @@ private fun historyDateLabel(date: LocalDate?, today: LocalDate): String = when 
                 Text(if (videos.isEmpty()) "No watch history yet" else "No results", color = Color.LightGray)
             }
         } else {
-            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp + navBarBottomPadding())) {
                 sections.forEach { (date, entries) ->
                     item(key = "date_${date ?: "unknown"}") {
                         Text(historyDateLabel(date, today), Modifier.padding(start = 16.dp, top = 20.dp, bottom = 12.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -460,9 +460,8 @@ private fun historyDateLabel(date: LocalDate?, today: LocalDate): String = when 
         result
     }
     val bottomNavAutoHide = rememberBottomNavAutoHideState(filter, searching)
-    FrostedGlassBackdropHost(Modifier.fillMaxSize().background(Background).statusBarsPadding().navigationBarsPadding().bottomNavAutoHide(bottomNavAutoHide)) {
-        val glassBackdrop = LocalFrostedGlassBackdrop.current
-        Column(Modifier.fillMaxSize().frostedGlassSource(glassBackdrop)) {
+    Box(Modifier.fillMaxSize().background(Background).topAndHorizontalSafeInsets().bottomNavAutoHide(bottomNavAutoHide)) {
+        Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 if (searching) {
@@ -473,7 +472,7 @@ private fun historyDateLabel(date: LocalDate?, today: LocalDate): String = when 
                     IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search history") }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreHoriz, "History options") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        FlufMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Refresh") }, enabled = !loading, onClick = { menu = false; onRefresh() })
                             DropdownMenuItem(text = { Text("Device history") }, onClick = { menu = false; onDeviceHistory() })
                             DropdownMenuItem(text = { Text("Manage on YouTube") }, onClick = { menu = false; onManage() })
@@ -481,7 +480,7 @@ private fun historyDateLabel(date: LocalDate?, today: LocalDate): String = when 
                     }
                 }
             }
-            LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 96.dp)) {
+            LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 96.dp + navBarBottomPadding())) {
                 item {
                     Text("History", Modifier.padding(start = 16.dp, top = 8.dp, bottom = 16.dp), fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     TextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,

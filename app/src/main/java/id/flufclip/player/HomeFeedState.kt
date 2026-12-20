@@ -11,12 +11,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
-internal fun shouldLoadHomeOnStart(entries: List<HomeEntry>): Boolean = entries.isEmpty()
+// Cache hanya ditampilkan sementara; setiap kali app dibuka feed tetap dimuat ulang sekali.
+internal fun shouldLoadHomeOnStart(entries: List<HomeEntry>, refreshedSinceLaunch: Boolean): Boolean =
+    entries.isEmpty() || !refreshedSinceLaunch
+
+private const val REFRESH_DEMOTE_COUNT = 6
+private const val REFRESH_LIVE_WAIT_MS = 2_000L
 
 /**
  * State untuk feed beranda, kategori/chips, paging feed, dan sesi muat beranda.
@@ -107,6 +113,28 @@ internal class HomeFeedState(
         return existing + extra
     }
 
+    private fun demoteEntries(entries: List<HomeEntry>, urls: Set<String>): List<HomeEntry> {
+        if (urls.isEmpty()) return entries
+        val (stale, fresh) = entries.partition { it is HomeEntry.Video && it.item.url in urls }
+        if (stale.isEmpty() || fresh.isEmpty()) return entries
+        val at = minOf(REFRESH_DEMOTE_COUNT * 2, fresh.size)
+        return fresh.take(at) + stale + fresh.drop(at)
+    }
+
+    private fun newLiveItems(live: List<StreamInfoItem>, entries: List<HomeEntry>, hidden: HiddenFeedItems): List<StreamInfoItem> {
+        if (live.isEmpty()) return emptyList()
+        val existingUrls = entries.filterIsInstance<HomeEntry.Video>().mapTo(HashSet()) { it.item.url }
+        return live.filter { it.url.isNotBlank() && it.url !in hidden.videos && it.uploaderUrl.orEmpty() !in hidden.channels && it.url !in existingUrls }
+            .distinctBy { it.url }.take(4)
+    }
+
+    // Siaran live hasil refresh disebar (posisi 3, 8, 13, ...) dengan urutan acak, bukan selalu menumpuk di paling atas.
+    private fun insertLiveSpaced(entries: List<HomeEntry>, live: List<StreamInfoItem>): List<HomeEntry> {
+        val result = entries.toMutableList()
+        live.forEachIndexed { index, item -> result.add(minOf(2 + index * 5, result.size), HomeEntry.Video(item)) }
+        return result
+    }
+
     fun mergeHomeChips(updated: List<HomeChip>) {
         if (updated.isEmpty()) return
         val merged = LinkedHashMap<String, HomeChip>()
@@ -144,8 +172,12 @@ internal class HomeFeedState(
         onLoadingChange: (Boolean) -> Unit,
         onErrorChange: (String?) -> Unit
     ) {
-        if (loading || feedLoading) return
+        if (loading || (feedLoading && !refresh)) return
         val revision = YouTubeAuth.sessionRevision
+        // Saat refresh, video yang tadi di atas diturunkan supaya beranda terasa baru walau server mengulang urutan serupa.
+        val previousTop = if (refresh) {
+            homeEntries.asSequence().filterIsInstance<HomeEntry.Video>().take(REFRESH_DEMOTE_COUNT).mapTo(HashSet()) { it.item.url }
+        } else emptySet()
         pullRefreshing = refresh
         onLoadingChange(true); onErrorChange(null); feedError = null; feedEnd = false
         homeLoadJob = scope.launch {
@@ -216,12 +248,17 @@ internal class HomeFeedState(
                     onErrorChange(if (getHome().isEmpty()) "Feed is unavailable." else "Cannot refresh feed. Showing the latest videos.")
                 } else {
                     val useServerOrder = accountEntries.isNotEmpty() && (nextContinuation != null || (YouTubeAuth.isLoggedIn && nextHomePage == null))
-                    val updatedEntries = if (useServerOrder) {
+                    val rankedEntries = if (useServerOrder) {
                         filterEntries(accountEntries, hidden)
                     } else {
                         HomeRecommendations.rank(items, watchHistory, emptySet(), emptySet()).map { HomeEntry.Video(it) }
                     }
+                    // Saat refresh, siaran live ikut masuk dalam satu kali update supaya kartu tidak bergeser lagi setelah feed tampil.
+                    val refreshLive = if (refresh) withTimeoutOrNull(REFRESH_LIVE_WAIT_MS) { liveJob.await() }.orEmpty() else emptyList()
+                    val demoted = demoteEntries(rankedEntries, previousTop)
+                    val updatedEntries = insertLiveSpaced(demoted, newLiveItems(refreshLive, demoted, hidden).shuffled())
                     val updatedHome = updatedEntries.filterIsInstance<HomeEntry.Video>().map { it.item }
+                    VideoRepository.rememberLiveChannels(updatedHome)
                     homeEntries = updatedEntries
                     onHomeChange(updatedHome)
                     homePage = nextHomePage
@@ -233,16 +270,16 @@ internal class HomeFeedState(
             catch (e: Exception) { if (revision == YouTubeAuth.sessionRevision) onErrorChange(if (getHome().isEmpty()) "Failed to load feed: ${e.message ?: "try again"}" else "Cannot refresh feed. Showing the latest videos.") }
             finally {
                 if (revision == YouTubeAuth.sessionRevision) {
-                    pullRefreshing = false
+                    if (refresh) pullRefreshing = false
                     onLoadingChange(false)
                 }
             }
+            // Refresh sudah menyisipkan live di atas; live yang telat tidak disisipkan agar kartu tidak bergeser.
+            if (refresh) return@launch
             val live = liveJob.await()
             if (revision == YouTubeAuth.sessionRevision && live.isNotEmpty()) {
                 val updated = HomeRecommendations.withLive(getHome(), live, hidden.videos, hidden.channels)
-                val existingUrls = homeEntries.filterIsInstance<HomeEntry.Video>().mapTo(HashSet()) { it.item.url }
-                val newLive = live.filter { it.url.isNotBlank() && it.url !in hidden.videos && it.uploaderUrl.orEmpty() !in hidden.channels && it.url !in existingUrls }
-                    .distinctBy { it.url }.take(4)
+                val newLive = newLiveItems(live, homeEntries, hidden)
                 if (newLive.isNotEmpty()) {
                     homeEntries = newLive.map { HomeEntry.Video(it) } + homeEntries
                 }
@@ -323,7 +360,7 @@ internal class HomeFeedState(
         onLoadingChange: (Boolean) -> Unit,
         onErrorChange: (String?) -> Unit
     ) {
-        if (loading || feedLoading || (chip.title == category && !force)) return
+        if (loading || (feedLoading && !force) || (chip.title == category && !force)) return
         category = chip.title; selectedChip = chip; onErrorChange(null); feedError = null; feedEnd = false
         if (chip.title == homeChipTitle) {
             categoryItems = emptyList(); categoryEntries = emptyList(); categoryContinuation = null; categoryPage = null; liveNext = null
@@ -373,7 +410,7 @@ internal class HomeFeedState(
         onLoadingChange: (Boolean) -> Unit,
         onErrorChange: (String?) -> Unit
     ) {
-        if (loading || feedLoading || (value == category && !force)) return
+        if (loading || (feedLoading && !force) || (value == category && !force)) return
         category = value; selectedChip = null; onErrorChange(null); feedError = null; feedEnd = false
         if (value == homeChipTitle) {
             categoryItems = emptyList(); categoryEntries = emptyList(); categoryContinuation = null; categoryPage = null; liveNext = null

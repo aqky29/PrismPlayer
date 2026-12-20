@@ -67,5 +67,42 @@ class EngagementSourceTest {
         assertNull(snapshot.rating)
         assertNull(snapshot.subscribed)
         assertNull(snapshot.channelId)
+        assertNull(snapshot.hasMembership)
+        assertNull(snapshot.isMember)
+    }
+
+    @Test fun parsesJoinMembershipButtonAsNonMember() {
+        val snapshot = EngagementSource.parse(JSONObject("""
+            {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[
+              {"videoSecondaryInfoRenderer":{"owner":{"videoOwnerRenderer":{
+                "subscribeButton":{"subscribeButtonRenderer":{"channelId":"UCabcdefghijklmnopqrstuv","subscribed":true}},
+                "membershipButton":{"buttonRenderer":{
+                  "text":{"runs":[{"text":"Join"}]},
+                  "serviceEndpoint":{"ypcGetOffersEndpoint":{"params":"offer-params"}}
+                }}
+              }}}}
+            ]}}}}}
+        """.trimIndent()))
+        assertEquals(true, snapshot.hasMembership)
+        assertEquals(false, snapshot.isMember)
+        assertEquals("Join", snapshot.membershipLabel)
+    }
+
+    @Test fun parsesSeePerksMembershipButtonAsJoinedMember() {
+        val snapshot = EngagementSource.parse(JSONObject("""
+            {"contents":{"twoColumnWatchNextResults":{"results":{"results":{"contents":[
+              {"videoSecondaryInfoRenderer":{"owner":{"videoOwnerRenderer":{
+                "subscribeButton":{"subscribeButtonRenderer":{"channelId":"UCabcdefghijklmnopqrstuv","subscribed":true}},
+                "sponsorButton":{"buttonViewModel":{
+                  "title":"See perks",
+                  "iconName":"SPONSORSHIP_STAR",
+                  "onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UCabcdefghijklmnopqrstuv","params":"perks-tab"}}}
+                }}
+              }}}}
+            ]}}}}}
+        """.trimIndent()))
+        assertEquals(true, snapshot.hasMembership)
+        assertEquals(true, snapshot.isMember)
+        assertEquals("See perks", snapshot.membershipLabel)
     }
 }

@@ -1,9 +1,12 @@
 package id.flufclip.player
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,9 +34,10 @@ internal fun WatchPageHost(
     activeChatState: LiveChatState?,
     chaptersOpen: Boolean,
     onChaptersOpenChange: (Boolean) -> Unit,
-    watchFade: Float,
+    watchFade: () -> Float,
     fullscreen: Boolean,
-    verticalProgress: Float,
+    minimized: Boolean = false,
+    verticalProgress: () -> Float,
     exitDragging: Boolean,
     keepChatOpenOnFullscreenExit: Boolean = false,
     wideWatch: Boolean,
@@ -41,7 +45,18 @@ internal fun WatchPageHost(
     queue: List<StreamInfoItem>,
     activePlaylistTitle: String?,
     activePlaylistId: String?,
+    queueLoopMode: QueueLoopMode = QueueLoopMode.OFF,
+    queueShuffled: Boolean = false,
     onOpenFullPlaylist: (() -> Unit)?,
+    onPlayNextInQueue: ((StreamInfoItem) -> Unit)? = null,
+    onPlayLastInQueue: ((StreamInfoItem) -> Unit)? = null,
+    onRemoveQueueItem: (Int) -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onToggleQueueLoop: () -> Unit = {},
+    onToggleQueueShuffle: () -> Unit = {},
+    onClearQueue: () -> Unit = {},
+    onSaveQueue: () -> Unit = {},
+    onSaveQueueVideo: (StreamInfoItem) -> Unit = {},
     showQuality: Boolean,
     onDismissQuality: () -> Unit,
     onOpenQuality: () -> Unit,
@@ -74,6 +89,7 @@ internal fun WatchPageHost(
     onToggleFullscreen: () -> Unit,
     onBack: () -> Unit,
     onOpenChannel: (url: String) -> Unit,
+    onOpenChannelMembership: ((url: String) -> Unit)? = null,
     onOpenVideo: (item: StreamInfoItem) -> Unit,
     onSelectQueueItem: (item: StreamInfoItem) -> Unit,
     onRateWatch: (delta: Int) -> Unit,
@@ -85,7 +101,7 @@ internal fun WatchPageHost(
 ) {
     Box(
         if (fullscreen) modifier.fillMaxSize()
-        else modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        else modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
     ) {
         val isPostLive = info.streamType == StreamType.POST_LIVE_STREAM ||
             info.streamType == StreamType.POST_LIVE_AUDIO_STREAM
@@ -113,9 +129,17 @@ internal fun WatchPageHost(
         // tindakan pengguna, tetapi tetap mengizinkan pembacaan baru memperbaiki nilai uncertain/known.
         LaunchedEffect(info.url, YouTubeAuth.sessionRevision) {
             val revision = YouTubeAuth.sessionRevision
-            if (!YouTubeAuth.isLoggedIn) return@LaunchedEffect
             val videoId = info.id.ifBlank { videoKey(info.url) }
             val channelId = Regex("/channel/(UC[\\w-]{22})").find(info.uploaderUrl.orEmpty())?.groupValues?.get(1)
+            if (!YouTubeAuth.isLoggedIn) {
+                val publicSnapshot = try { EngagementSource.fetchPublicMembership(videoId) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                if (publicSnapshot != null && publicSnapshot.hasMembership == true) {
+                    Engagement.seed(videoId, publicSnapshot, revision, channelId)
+                }
+                return@LaunchedEffect
+            }
             val generation = Engagement.generation(videoId, channelId)
             val snapshot = try { EngagementSource.fetch(videoId, revision) }
                 catch (e: CancellationException) { throw e }
@@ -157,7 +181,16 @@ internal fun WatchPageHost(
                 ratingUncertain = ratingState.uncertain,
                 subscriptionUncertain = subscriptionState?.uncertain == true,
                 notificationPreference = subscriptionState?.notificationPreference ?: NotificationPreference.PERSONALIZED,
-                onNotificationPreference = { pref -> channelId?.let { onNotificationPreference(it, pref) } }
+                onNotificationPreference = { pref -> channelId?.let { onNotificationPreference(it, pref) } },
+                hasMembership = subscriptionState?.hasMembership == true,
+                isMember = subscriptionState?.isMember == true,
+                membershipLabel = subscriptionState?.membershipLabel,
+                onMembership = {
+                    val target = info.uploaderUrl.orEmpty()
+                    if (target.isNotBlank()) {
+                        onOpenChannelMembership?.invoke(target) ?: onOpenChannel(target)
+                    }
+                }
             )
         }
 
@@ -182,8 +215,8 @@ internal fun WatchPageHost(
                 showAsk = false
                 onChaptersOpenChange(false)
             },
-            watchAlpha = 1f - watchFade,
-            watchOffset = if (fullscreen) 0f else verticalProgress,
+            watchAlpha = { 1f - watchFade() },
+            watchOffset = { if (fullscreen) 0f else verticalProgress() },
             info = info,
             isLive = isLive,
             comments = comments,
@@ -237,9 +270,21 @@ internal fun WatchPageHost(
             queue = queue,
             playlistTitle = activePlaylistTitle,
             playlistId = activePlaylistId,
+            queueLoopMode = queueLoopMode,
+            queueShuffled = queueShuffled,
             watchAspect = watchAspect,
+            minimized = minimized,
             onSelectQueueItem = onSelectQueueItem,
             onOpenFullPlaylist = onOpenFullPlaylist,
+            onPlayNextInQueue = onPlayNextInQueue,
+            onPlayLastInQueue = onPlayLastInQueue,
+            onRemoveQueueItem = onRemoveQueueItem,
+            onMoveQueueItem = onMoveQueueItem,
+            onToggleQueueLoop = onToggleQueueLoop,
+            onToggleQueueShuffle = onToggleQueueShuffle,
+            onClearQueue = onClearQueue,
+            onSaveQueue = onSaveQueue,
+            onSaveQueueVideo = onSaveQueueVideo,
         )
 
         if (showQuality) {

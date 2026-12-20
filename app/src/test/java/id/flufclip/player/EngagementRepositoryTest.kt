@@ -176,4 +176,29 @@ class EngagementRepositoryTest {
         repository.setSaved("dQw4w9WgXcQ", true)
         assertEquals(true, repository.saved("dQw4w9WgXcQ").saved)
     }
+
+    @Test fun membershipStatePersistsOnSubscriptionRecordAndSurvivesSubscribeToggle() {
+        val channel = "UCabcdefghijklmnopqrstuv"
+        repository.refresh(
+            "dQw4w9WgXcQ",
+            EngagementSnapshot(
+                subscribed = true,
+                channelId = channel,
+                hasMembership = true,
+                isMember = true,
+                membershipLabel = "See perks"
+            )
+        )
+        val initial = repository.subscription(channel)
+        assertTrue(initial.hasMembership)
+        assertTrue(initial.isMember)
+        assertEquals("See perks", initial.membershipLabel)
+
+        val unsub = repository.setSubscription(channel, false)!!
+        repository.completeSubscription(unsub, MutationResult.Confirmed)
+        val after = repository.subscription(channel)
+        assertEquals(false, after.subscribed)
+        assertTrue(after.hasMembership)
+        assertTrue(after.isMember)
+    }
 }

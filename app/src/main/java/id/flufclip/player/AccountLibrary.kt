@@ -126,6 +126,49 @@ internal object AccountLibrary {
             ?: error("YouTube did not confirm that the playlist was created")
     }
 
+    suspend fun addVideosToPlaylist(playlistId: String, videoIds: List<String>, revision: Int) = withContext(Dispatchers.IO) {
+        val valid = videoIds.filter { it.matches(Regex("[A-Za-z0-9_-]{11}")) }.distinct()
+        require(valid.isNotEmpty()) { "No valid videos to save" }
+        val actions = JSONArray().apply {
+            valid.forEach { id ->
+                put(JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", id))
+            }
+        }
+        val cleanId = playlistId.removePrefix("VL")
+        val result = HomeFeed.accountRequest(
+            "browse/edit_playlist",
+            JSONObject().put("playlistId", cleanId).put("actions", actions),
+            revision
+        )
+        val status = result.optString("status")
+        check(status == "STATUS_SUCCEEDED" || (status.isBlank() && result.optJSONArray("playlistEditResults")?.length()?.let { it > 0 } == true)) {
+            "YouTube did not confirm the playlist update"
+        }
+    }
+
+    suspend fun createWithVideos(title: String, privacy: String, videoIds: List<String>, revision: Int): String = withContext(Dispatchers.IO) {
+        val valid = videoIds.filter { it.matches(Regex("[A-Za-z0-9_-]{11}")) }.distinct()
+        require(valid.isNotEmpty()) { "No valid videos to save" }
+        var serverFields: JSONObject? = null
+        try {
+            val firstId = valid.first()
+            val next = HomeFeed.accountRequest("next", JSONObject().put("videoId", firstId), revision)
+            visit(next, skipMenus = false) { node ->
+                val endpoint = node.optJSONObject("createPlaylistServiceEndpoint") ?: return@visit
+                val ids = endpoint.optJSONArray("videoIds") ?: return@visit
+                if ((0 until ids.length()).any { ids.optString(it) == firstId }) serverFields = JSONObject(endpoint.toString())
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* The create endpoint may also accept the explicit fields below. */ }
+        val fields = (serverFields ?: JSONObject())
+            .put("title", title.trim())
+            .put("privacyStatus", privacy)
+            .put("videoIds", JSONArray(valid))
+        val result = HomeFeed.accountRequest("playlist/create", fields, revision)
+        result.optString("playlistId").takeIf { it.isNotBlank() }
+            ?: error("YouTube did not confirm that the playlist was created")
+    }
+
     internal fun parsePlaylists(json: JSONObject): List<AccountPlaylist> {
         val result = linkedMapOf<String, AccountPlaylist>()
         val root = json.opt("contents") ?: json.opt("continuationContents") ?: json.opt("onResponseReceivedActions")

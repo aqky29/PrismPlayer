@@ -109,7 +109,7 @@ object PlaybackTracker {
                 if (!isActive || !currentSession(current)) return@launch
                 current.tracking = TrackingTarget(watchtime, trackingResponse.clientVersion, startMs)
                 while (isActive && currentSession(current)) {
-                    delay(1000)
+                    delay(if (wasPlaying) 1000L else 3000L)
                     val (playing, position) = withContext(Dispatchers.Main.immediate) { isPlaying() to positionProvider().coerceAtLeast(0L) }
                     current.lastPositionMs = position
                     val delta = position - previous

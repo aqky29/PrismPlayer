@@ -103,6 +103,10 @@ object InnerTubePlayer {
         val version = getVersion()
         val body = JSONObject().put("context", context(version)).put("videoId", videoId)
             .put("contentCheckOk", true).put("racyCheckOk", true)
+        // Tanpa signatureTimestamp, YouTube membalas UNPLAYABLE ("The page needs to be reloaded") tanpa playbackTracking.
+        runCatching { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }.getOrNull()?.let { sts ->
+            body.put("playbackContext", JSONObject().put("contentPlaybackContext", JSONObject().put("signatureTimestamp", sts)))
+        }
         if (!playlistId.isNullOrBlank()) {
             body.put("playlistId", playlistId.removePrefix("VL"))
         }
@@ -181,6 +185,167 @@ object InnerTubePlayer {
         )
     }
 
+    private fun buildUpcomingStreamInfo(
+        json: JSONObject,
+        canonicalUrl: String,
+        id: String
+    ): Pair<StreamInfo, VideoRepository.UpcomingStreamInfo>? {
+        val playability = json.optJSONObject("playabilityStatus")
+        val status = playability?.optString("status").orEmpty()
+        val details = json.optJSONObject("videoDetails") ?: JSONObject()
+        val isUpcoming = status == "LIVE_STREAM_OFFLINE" || details.optBoolean("isUpcoming")
+        if (!isUpcoming) return null
+
+        val liveStreamability = playability?.optJSONObject("liveStreamability")
+            ?.optJSONObject("liveStreamabilityRenderer")
+        val offlineSlate = liveStreamability?.optJSONObject("offlineSlate")
+            ?.optJSONObject("liveStreamOfflineSlateRenderer")
+        val pollDelayMs = liveStreamability?.optString("pollDelayMs")?.toLongOrNull()
+            ?.coerceIn(15_000L, 60_000L) ?: 15_000L
+        val scheduledSec = offlineSlate?.optString("scheduledStartTime")?.toLongOrNull() ?: 0L
+        val startIso = json.optJSONObject("microformat")
+            ?.optJSONObject("playerMicroformatRenderer")
+            ?.optJSONObject("liveBroadcastDetails")
+            ?.optString("startTimestamp").orEmpty()
+        val scheduledStartMs = if (scheduledSec > 0L) {
+            scheduledSec * 1000L
+        } else if (startIso.isNotBlank()) {
+            runCatching { java.time.Instant.parse(startIso).toEpochMilli() }.getOrDefault(0L)
+        } else 0L
+
+        val mainText = text(offlineSlate?.optJSONObject("mainText")).ifBlank { null }
+        val subtitleText = text(offlineSlate?.optJSONObject("subtitleText")).ifBlank { null }
+        val reason = playability?.optString("reason").orEmpty()
+            .ifBlank { mainText.orEmpty() }
+            .ifBlank { null }
+        val slateThumbs = offlineSlate?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val slateThumbUrl = slateThumbs?.optJSONObject(slateThumbs.length() - 1)?.optString("url")
+            ?.takeIf { it.isNotBlank() }
+
+        val title = details.optString("title").ifBlank { "Upcoming live" }
+        val detailThumbs = details.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val detailThumbUrl = detailThumbs?.optJSONObject(detailThumbs.length() - 1)?.optString("url")
+            ?.takeIf { it.isNotBlank() }
+        val thumbUrl = detailThumbUrl ?: slateThumbUrl
+
+        val info = StreamInfo(
+            ServiceList.YouTube.serviceId,
+            canonicalUrl,
+            canonicalUrl,
+            StreamType.LIVE_STREAM,
+            id,
+            title,
+            0
+        ).apply {
+            uploaderName = details.optString("author")
+            val channelId = details.optString("channelId")
+            if (channelId.isNotBlank()) uploaderUrl = "$HOST/channel/$channelId"
+            viewCount = details.optString("viewCount").toLongOrNull() ?: -1L
+            duration = 0L
+            val desc = details.optString("shortDescription")
+            if (desc.isNotBlank()) {
+                description = org.schabi.newpipe.extractor.stream.Description(desc, org.schabi.newpipe.extractor.stream.Description.PLAIN_TEXT)
+            }
+            if (scheduledStartMs > 0L) {
+                uploadDate = org.schabi.newpipe.extractor.localization.DateWrapper(
+                    java.time.OffsetDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(scheduledStartMs),
+                        java.time.ZoneId.systemDefault()
+                    )
+                )
+            }
+            if (!thumbUrl.isNullOrBlank()) thumbnails = listOf(Image(thumbUrl, 1280, 720, Image.ResolutionLevel.HIGH))
+        }
+        val upcoming = VideoRepository.UpcomingStreamInfo(
+            scheduledStartMs = scheduledStartMs,
+            mainText = mainText,
+            subtitleText = subtitleText,
+            reason = reason,
+            pollDelayMs = pollDelayMs,
+            thumbnailUrl = thumbUrl,
+        )
+        return info to upcoming
+    }
+
+    private suspend fun enrichUpcomingFromNext(info: StreamInfo, id: String) {
+        val raw = runCatching { nextRaw(id, refresh = true) }.getOrNull() ?: return
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val contents = json.optJSONObject("contents")
+            ?.optJSONObject("twoColumnWatchNextResults")
+            ?.optJSONObject("results")
+            ?.optJSONObject("results")
+            ?.optJSONArray("contents") ?: return
+
+        var primary: JSONObject? = null
+        var secondary: JSONObject? = null
+        for (i in 0 until contents.length()) {
+            val item = contents.optJSONObject(i) ?: continue
+            if (primary == null) primary = item.optJSONObject("videoPrimaryInfoRenderer")
+            if (secondary == null) secondary = item.optJSONObject("videoSecondaryInfoRenderer")
+        }
+
+        val viewRenderer = primary?.optJSONObject("viewCount")?.optJSONObject("videoViewCountRenderer")
+        val origCount = viewRenderer?.optString("originalViewCount")?.replace(",", "")?.toLongOrNull()
+        val parsedWaitCount = origCount ?: text(viewRenderer?.optJSONObject("viewCount")).let { parseViews(it) }.takeIf { it >= 0L }
+        if (parsedWaitCount != null && parsedWaitCount >= 0L) {
+            info.viewCount = parsedWaitCount
+        }
+
+        val topButtons = primary?.optJSONObject("videoActions")?.optJSONObject("menuRenderer")?.optJSONArray("topLevelButtons")
+        if (topButtons != null) {
+            for (i in 0 until topButtons.length()) {
+                val btnVm = topButtons.optJSONObject(i)
+                    ?.optJSONObject("segmentedLikeDislikeButtonViewModel")
+                    ?.optJSONObject("likeButtonViewModel")
+                    ?.optJSONObject("likeButtonViewModel")
+                    ?.optJSONObject("toggleButtonViewModel")
+                    ?.optJSONObject("toggleButtonViewModel")
+                    ?.optJSONObject("defaultButtonViewModel")
+                    ?.optJSONObject("buttonViewModel") ?: continue
+                val accText = btnVm.optString("accessibilityText")
+                val exactLikes = Regex("([0-9][0-9,\\.]+)\\s+(?:other\\s+people|orang)").find(accText)
+                    ?.groupValues?.get(1)?.replace(",", "")?.replace(".", "")?.toLongOrNull()
+                val titleLikes = parseViews(btnVm.optString("title")).takeIf { it >= 0L }
+                val likes = exactLikes ?: titleLikes
+                if (likes != null && likes >= 0L) {
+                    info.likeCount = likes
+                }
+                break
+            }
+        }
+
+        val owner = secondary?.optJSONObject("owner")?.optJSONObject("videoOwnerRenderer")
+        if (owner != null) {
+            val subText = text(owner.optJSONObject("subscriberCountText"))
+            val subs = parseViews(subText)
+            if (subs >= 0L) info.uploaderSubscriberCount = subs
+            val thumbs = owner.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val avatarUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")?.takeIf { it.isNotBlank() }
+            if (avatarUrl != null) {
+                info.uploaderAvatars = listOf(Image(avatarUrl, 176, 176, Image.ResolutionLevel.MEDIUM))
+                info.uploaderUrl?.takeIf { it.isNotBlank() }?.let { VideoRepository.cacheAvatar(it, avatarUrl) }
+            }
+        }
+    }
+
+    suspend fun resolveUpcoming(url: String): StreamInfo? = withContext(Dispatchers.IO) {
+        val id = videoId(url) ?: return@withContext null
+        val canonicalUrl = "$HOST/watch?v=$id"
+        val version = getVersion()
+        val body = JSONObject()
+            .put("context", context(version))
+            .put("videoId", id)
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+        val json = runCatching {
+            JSONObject(execute("$HOST/youtubei/v1/player?prettyPrint=false", body.toString(), version))
+        }.getOrNull() ?: return@withContext null
+        val (info, upcoming) = buildUpcomingStreamInfo(json, canonicalUrl, id) ?: return@withContext null
+        enrichUpcomingFromNext(info, id)
+        VideoRepository.rememberUpcoming(canonicalUrl, upcoming)
+        info
+    }
+
     suspend fun resolve(url: String): StreamInfo = withContext(Dispatchers.IO) {
         val id = videoId(url) ?: throw IllegalArgumentException("Unrecognized video URL")
         val canonicalUrl = "$HOST/watch?v=$id"
@@ -194,9 +359,15 @@ object InnerTubePlayer {
 
         val status = json.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
         if (status != "OK") {
+            buildUpcomingStreamInfo(json, canonicalUrl, id)?.let { (info, upcoming) ->
+                enrichUpcomingFromNext(info, id)
+                VideoRepository.rememberUpcoming(canonicalUrl, upcoming)
+                return@withContext info
+            }
             val reason = json.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
             throw PlaybackUnavailableException(reason.ifBlank { "Video cannot be played ($status)" })
         }
+        VideoRepository.clearUpcoming(canonicalUrl)
 
         val details = json.optJSONObject("videoDetails") ?: JSONObject()
         val title = details.optString("title").ifBlank { "Video" }
@@ -233,7 +404,7 @@ object InnerTubePlayer {
         val hls = streaming.optString("hlsManifestUrl")
         if (hls.isNotBlank()) info.hlsUrl = hls
         val dash = streaming.optString("dashManifestUrl")
-        if (dash.isNotBlank()) info.dashMpdUrl = dash
+        if (dash.isNotBlank()) info.dashMpdUrl = if (dash.contains("mpd_version=")) dash else "$dash?mpd_version=7"
 
         val progressive = mutableListOf<VideoStream>()
         val videoOnly = mutableListOf<VideoStream>()
@@ -241,7 +412,7 @@ object InnerTubePlayer {
         var nSolverWorks: Boolean? = null
 
         fun solve(rawUrl: String): String {
-            if (hls.isNotBlank()) return rawUrl
+            if (hls.isNotBlank() || liveNow) return rawUrl
             if (!rawUrl.contains("n=")) return rawUrl
             if (nSolverWorks == false) return rawUrl
             return try {
@@ -255,7 +426,7 @@ object InnerTubePlayer {
         }
 
         fun handle(formats: JSONArray?) {
-            if (hls.isNotBlank()) return
+            if (hls.isNotBlank() && dash.isBlank()) return
             if (formats == null) return
             for (i in 0 until formats.length()) {
                 val format = formats.optJSONObject(i) ?: continue
@@ -277,6 +448,7 @@ object InnerTubePlayer {
                             val height = format.optInt("height")
                             if (height > 0) "${height}p" else VideoStream.RESOLUTION_UNKNOWN
                         }
+                        val codec = Regex("codecs=\"([^\"]+)\"").find(mime)?.groupValues?.get(1)
                         val itagItem = buildVideoItagItem(
                             itagId = itagId,
                             hasAudio = hasAudio,
@@ -287,6 +459,7 @@ object InnerTubePlayer {
                             fps = format.optInt("fps"),
                             bitrateBps = bitrateBps,
                             contentLength = contentLength,
+                            codec = codec,
                         )
                         val stream = VideoStream.Builder()
                             .setId(formatId)
@@ -294,7 +467,7 @@ object InnerTubePlayer {
                             .setIsVideoOnly(!hasAudio)
                             .setResolution(resolution)
                             .setMediaFormat(formatType)
-                            .setDeliveryMethod(DeliveryMethod.PROGRESSIVE_HTTP)
+                            .setDeliveryMethod(if (liveNow && !hasAudio) DeliveryMethod.DASH else DeliveryMethod.PROGRESSIVE_HTTP)
                             .setItagItem(itagItem)
                             .build()
                         if (hasAudio) progressive.add(stream) else videoOnly.add(stream)
@@ -439,11 +612,12 @@ object InnerTubePlayer {
     private fun parseViews(text: String?): Long {
         if (text.isNullOrBlank()) return -1L
         val clean = text.lowercase(Locale.ROOT)
-        val number = Regex("[0-9]+(?:[.,][0-9]+)?").find(clean)?.value?.replace(',', '.')?.toDoubleOrNull() ?: return -1L
-        return when {
-            clean.contains("miliar") || clean.contains("b") -> (number * 1_000_000_000).toLong()
-            clean.contains("jt") || clean.contains("m") -> (number * 1_000_000).toLong()
-            clean.contains("rb") || clean.contains("k") -> (number * 1_000).toLong()
+        val match = Regex("([0-9]+(?:[.,][0-9]+)?)\\s*(miliar|juta|ribu|jt|rb|[bmk])?\\b").find(clean) ?: return -1L
+        val number = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return -1L
+        return when (match.groupValues[2]) {
+            "miliar", "b" -> (number * 1_000_000_000).toLong()
+            "juta", "jt", "m" -> (number * 1_000_000).toLong()
+            "ribu", "rb", "k" -> (number * 1_000).toLong()
             else -> number.toLong()
         }
     }

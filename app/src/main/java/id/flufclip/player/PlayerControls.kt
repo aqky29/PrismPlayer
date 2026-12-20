@@ -39,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -62,6 +61,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -88,32 +89,70 @@ import org.schabi.newpipe.extractor.stream.Frameset
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val PlayedRed = Color(0xFFFF0000) // YouTube Red (#FF0000)
+private val PlayedRed = Color(0xFFFF0033) // yt_youtube_red_cairo / ytStaticBrandRed (#FF0033)
+private val PlayedMagenta = Color(0xFFFF2791) // yt_youtube_magenta (#FF2791)
 
 /** Player preferences shared between videos and retained across app restarts. */
 internal object PlayerSettings {
     val doubleTapChoices = listOf(5, 10, 15, 20, 30, 60)
+    val qualityHeightChoices = listOf(144, 240, 360, 480, 720, 1080, 1440, 2160)
     var doubleTapSeconds by mutableIntStateOf(10)
         private set
     var audioPreference by mutableStateOf(AudioPreference.INDONESIAN)
         private set
     var backgroundPlayback by mutableStateOf(true)
         private set
+    var pipEnabled by mutableStateOf(true)
+        private set
+    /** "always", "wifi", or "off" */
+    var inlinePlaybackMode by mutableStateOf("always")
+        private set
+    var inlineStartMuted by mutableStateOf(true)
+        private set
+    var wifiMaxVideoHeight by mutableIntStateOf(1080)
+        private set
+    var mobileMaxVideoHeight by mutableIntStateOf(480)
+        private set
+    /** 0 = best quality, >0 = target height (e.g. 1080, 720, 480, 360), -1 = audio only */
+    var defaultDownloadHeight by mutableIntStateOf(0)
+        private set
+    var downloadWifiOnly by mutableStateOf(false)
+        private set
     var dualModeEnabled by mutableStateOf(false)
         private set
     var dualAudioPolicy by mutableStateOf("focus")
         private set
+    var ambientMode by mutableStateOf(false)
+        private set
+    var stableVolume by mutableStateOf(true)
+        private set
+    /** 0L = off, -1L = pause at end of current video, > 0L = epoch millis deadline. */
+    var sleepTimerEndMs by mutableLongStateOf(0L)
+        private set
     private var preferences: SharedPreferences? = null
     fun load(context: Context) {
         if (preferences != null) return
+        val legacyHeight = context.getSharedPreferences("watch_history", Context.MODE_PRIVATE)
+            .getInt("max_video_height", 720)
         preferences = context.getSharedPreferences("player_settings", Context.MODE_PRIVATE).also {
             doubleTapSeconds = it.getInt("double_tap_seconds", 10)
             audioPreference = AudioPreference.fromKey(it.getString("audio_preference", null))
             backgroundPlayback = it.getBoolean("background_playback", true)
+            pipEnabled = it.getBoolean("pip_enabled", true)
+            inlinePlaybackMode = it.getString("inline_playback_mode", "always")
+                ?.takeIf { mode -> mode == "always" || mode == "wifi" || mode == "off" }
+                ?: "always"
+            inlineStartMuted = it.getBoolean("inline_start_muted", true)
+            wifiMaxVideoHeight = it.getInt("wifi_max_video_height", legacyHeight)
+            mobileMaxVideoHeight = it.getInt("mobile_max_video_height", legacyHeight.coerceAtMost(480))
+            defaultDownloadHeight = it.getInt("default_download_height", 0)
+            downloadWifiOnly = it.getBoolean("download_wifi_only", false)
             dualModeEnabled = it.getBoolean("dual_mode_enabled", false)
             dualAudioPolicy = it.getString("dual_audio_policy", "focus")
                 ?.takeIf { policy -> policy == "focus" || policy == "mix" }
                 ?: "focus"
+            ambientMode = it.getBoolean("ambient_mode", false)
+            stableVolume = it.getBoolean("stable_volume", true)
         }
     }
     fun updateDoubleTap(seconds: Int) { doubleTapSeconds = seconds; preferences?.edit()?.putInt("double_tap_seconds", seconds)?.apply() }
@@ -125,6 +164,40 @@ internal object PlayerSettings {
         backgroundPlayback = enabled
         preferences?.edit()?.putBoolean("background_playback", enabled)?.apply()
     }
+    fun updatePipEnabled(enabled: Boolean) {
+        pipEnabled = enabled
+        preferences?.edit()?.putBoolean("pip_enabled", enabled)?.apply()
+    }
+    fun updateInlinePlaybackMode(mode: String) {
+        val normalized = when (mode) {
+            "wifi", "off" -> mode
+            else -> "always"
+        }
+        inlinePlaybackMode = normalized
+        preferences?.edit()?.putString("inline_playback_mode", normalized)?.apply()
+    }
+    fun updateInlineStartMuted(muted: Boolean) {
+        inlineStartMuted = muted
+        preferences?.edit()?.putBoolean("inline_start_muted", muted)?.apply()
+    }
+    fun updateWifiMaxVideoHeight(height: Int) {
+        wifiMaxVideoHeight = height
+        preferences?.edit()?.putInt("wifi_max_video_height", height)?.apply()
+    }
+    fun updateMobileMaxVideoHeight(height: Int) {
+        mobileMaxVideoHeight = height
+        preferences?.edit()?.putInt("mobile_max_video_height", height)?.apply()
+    }
+    fun updateDefaultDownloadHeight(height: Int) {
+        defaultDownloadHeight = height
+        preferences?.edit()?.putInt("default_download_height", height)?.apply()
+    }
+    fun updateDownloadWifiOnly(enabled: Boolean) {
+        downloadWifiOnly = enabled
+        preferences?.edit()?.putBoolean("download_wifi_only", enabled)?.apply()
+    }
+    fun effectiveMaxVideoHeight(context: Context): Int =
+        if (isOnWifi(context)) wifiMaxVideoHeight else mobileMaxVideoHeight
     fun updateDualModeEnabled(enabled: Boolean) {
         dualModeEnabled = enabled
         preferences?.edit()?.putBoolean("dual_mode_enabled", enabled)?.apply()
@@ -133,6 +206,33 @@ internal object PlayerSettings {
         val normalized = if (policy == "mix") "mix" else "focus"
         dualAudioPolicy = normalized
         preferences?.edit()?.putString("dual_audio_policy", normalized)?.apply()
+    }
+    fun updateAmbientMode(enabled: Boolean) {
+        ambientMode = enabled
+        preferences?.edit()?.putBoolean("ambient_mode", enabled)?.apply()
+    }
+    fun updateStableVolume(enabled: Boolean) {
+        stableVolume = enabled
+        preferences?.edit()?.putBoolean("stable_volume", enabled)?.apply()
+    }
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerEndMs = if (minutes <= 0) 0L else System.currentTimeMillis() + minutes * 60_000L
+    }
+    fun setSleepTimerEndOfVideo() { sleepTimerEndMs = -1L }
+    fun clearSleepTimer() { sleepTimerEndMs = 0L }
+    fun sleepTimerLabel(nowMs: Long = System.currentTimeMillis()): String {
+        val end = sleepTimerEndMs
+        if (end == 0L) return "Off"
+        if (end == -1L) return "End of video"
+        val remainingMin = ((end - nowMs).coerceAtLeast(0L) + 59_999L) / 60_000L
+        if (remainingMin <= 0L) return "Off"
+        val hours = remainingMin / 60L
+        val mins = remainingMin % 60L
+        return when {
+            hours > 0L && mins > 0L -> "$hours hr $mins min"
+            hours > 0L -> "$hours hr"
+            else -> "$remainingMin min"
+        }
     }
 }
 
@@ -167,11 +267,12 @@ internal class FullscreenActions(
     // Layar penuh YouTube menaruh satu baris di bawah time bar (aksi di kiri, "More videos" di kanan, tinggi ±40 dp).
     // Time bar dan waktu naik setinggi [dock] supaya tidak bertumpuk dengan baris itu.
     val hasActions = fullscreen && actions != null
-    val dock = if (hasActions || hasMore) 31.dp else 0.dp
+    val dock = if (hasActions || hasMore) 36.dp else 0.dp
     var showOverflow by remember { mutableStateOf(false) }
     BackHandler(showMore) { showMore = false }
     LaunchedEffect(fullscreen) { if (!fullscreen) showMore = false }
     var controlsVisible by remember { mutableStateOf(true) }
+    var scheduledHide by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     var position by remember { mutableLongStateOf(0L) }
     var buffered by remember { mutableLongStateOf(0L) }
@@ -216,53 +317,109 @@ internal class FullscreenActions(
     // Live offset is latency, not DVR length; it may be unset or exceed a short window.
     val liveDvr = isLive && player.isCurrentMediaItemSeekable && liveSeekEnd - liveSeekStart >= 1_000L
     val canSeek = if (isLive) liveDvr else player.isCurrentMediaItemSeekable
-    LaunchedEffect(player, isLive) {
-        var ticks = 0
-        var durationMediaId: String? = null
-        var previousDuration = 0L
+    DisposableEffect(player) {
+        ended = player.playbackState == Player.STATE_ENDED
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                ended = state == Player.STATE_ENDED
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    LaunchedEffect(player, PlayerSettings.sleepTimerEndMs, ended) {
+        val sleepDeadline = PlayerSettings.sleepTimerEndMs
+        if (sleepDeadline == 0L) return@LaunchedEffect
+        if (sleepDeadline == -1L) {
+            if (ended) {
+                player.pause()
+                PlayerSettings.clearSleepTimer()
+            }
+            return@LaunchedEffect
+        }
+        val remaining = sleepDeadline - System.currentTimeMillis()
+        if (remaining > 0L) delay(remaining)
+        if (PlayerSettings.sleepTimerEndMs == sleepDeadline) {
+            player.pause()
+            PlayerSettings.clearSleepTimer()
+        }
+    }
+    var durationMediaId by remember(player) { mutableStateOf<String?>(null) }
+    var previousDuration by remember(player) { mutableLongStateOf(0L) }
+    val needPolling = (!fullscreen || controlsVisible || scrubbing) && (playing || buffering || scrubbing)
+    LaunchedEffect(player, isLive, fullscreen, controlsVisible, scrubbing, playing, buffering) {
         while (true) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            buffered = player.bufferedPosition.coerceAtLeast(0L)
+            val activeUi = controlsVisible || scrubbing
+            val nextPos = player.currentPosition.coerceAtLeast(0L)
+            if (position != nextPos) position = nextPos
+            if (activeUi) {
+                val nextBuf = player.bufferedPosition.coerceAtLeast(0L)
+                if (buffered != nextBuf) buffered = nextBuf
+            }
             val mediaId = player.currentMediaItem?.mediaId
             if (mediaId != durationMediaId) { durationMediaId = mediaId; previousDuration = 0L }
             val measuredDuration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
             if (measuredDuration != null) previousDuration = measuredDuration
-            duration = measuredDuration ?: if (!isLive && mediaId != null && player.playbackState == Player.STATE_BUFFERING) previousDuration else 0L
-            liveOffset = player.currentLiveOffset
-            ended = player.playbackState == Player.STATE_ENDED
-            val timeline = player.currentTimeline
-            val index = player.currentMediaItemIndex
-            val hasWindow = !timeline.isEmpty && index in 0 until timeline.windowCount
-            val liveConfig = if (hasWindow) timeline.getWindow(index, liveWindow).liveConfiguration else null
-            val winMs = if (hasWindow) liveWindow.durationMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L else 0L
-            windowDuration = winMs
-            val base = if (isLive) winMs.takeIf { it > 0L } ?: duration else duration
-            val target = liveConfig?.targetOffsetMs ?: C.TIME_UNSET
-            val minOffset = liveConfig?.minOffsetMs ?: C.TIME_UNSET
-            val maxOffset = liveConfig?.maxOffsetMs ?: C.TIME_UNSET
-            behindLive = isLive && player.currentLiveOffset.let { offset ->
-                offset != C.TIME_UNSET && offset > (target.takeIf { it != C.TIME_UNSET && it > 0 } ?: 10_000L) + 5_000L
-            }
-            if (isLive && base > 0L) {
-                // Live speed-control offsets are not DVR bounds. Use the timeline's safe LIVE position.
-                liveSeekStart = 0L
-                liveSeekEnd = if (hasWindow) liveWindow.defaultPositionMs
-                    .takeIf { it != C.TIME_UNSET && it > 0L }?.coerceAtMost(base) ?: base else base
+            val nextDur = measuredDuration ?: if (!isLive && mediaId != null && player.playbackState == Player.STATE_BUFFERING) previousDuration else 0L
+            if (duration != nextDur) duration = nextDur
+            val nextEnded = player.playbackState == Player.STATE_ENDED
+            if (ended != nextEnded) ended = nextEnded
+            if (isLive) {
+                val nextLiveOffset = player.currentLiveOffset
+                if (liveOffset != nextLiveOffset) liveOffset = nextLiveOffset
+                val timeline = player.currentTimeline
+                val index = player.currentMediaItemIndex
+                val hasWindow = !timeline.isEmpty && index in 0 until timeline.windowCount
+                val liveConfig = if (hasWindow) timeline.getWindow(index, liveWindow).liveConfiguration else null
+                val winMs = if (hasWindow) liveWindow.durationMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L else 0L
+                if (windowDuration != winMs) windowDuration = winMs
+                val base = winMs.takeIf { it > 0L } ?: duration
+                val target = liveConfig?.targetOffsetMs ?: C.TIME_UNSET
+                val nextBehindLive = nextLiveOffset.let { offset ->
+                    offset != C.TIME_UNSET && offset > (target.takeIf { it != C.TIME_UNSET && it > 0 } ?: 10_000L) + 5_000L
+                }
+                if (behindLive != nextBehindLive) behindLive = nextBehindLive
+                val nextSeekEnd = if (base > 0L) {
+                    // Live speed-control offsets are not DVR bounds. Use the timeline's safe LIVE position.
+                    if (hasWindow) liveWindow.defaultPositionMs
+                        .takeIf { it != C.TIME_UNSET && it > 0L }?.coerceAtMost(base) ?: base else base
+                } else base
+                if (liveSeekStart != 0L) liveSeekStart = 0L
+                if (liveSeekEnd != nextSeekEnd) liveSeekEnd = nextSeekEnd
             } else {
-                liveSeekStart = 0L
-                liveSeekEnd = base
+                if (windowDuration != 0L) windowDuration = 0L
+                if (liveOffset != C.TIME_UNSET) liveOffset = C.TIME_UNSET
+                if (behindLive) behindLive = false
+                if (liveSeekStart != 0L) liveSeekStart = 0L
+                if (liveSeekEnd != duration) liveSeekEnd = duration
             }
-            if (isLive && ticks++ % 5 == 0) {
-                android.util.Log.d("FlufLive", "pos=$position dur=$duration win=$windowDuration off=$liveOffset seekable=${player.isCurrentMediaItemSeekable} start=$liveSeekStart end=$liveSeekEnd target=$target min=$minOffset max=$maxOffset state=${player.playbackState}")
-            }
-            delay(200)
+            if (!needPolling) break
+            delay(if (activeUi) 250L else 2000L)
         }
     }
-    LaunchedEffect(controlsVisible, playing, interaction, scrubbing) {
-        if (controlsVisible && playing && !scrubbing) { delay(3000); controlsVisible = false }
+    DisposableEffect(player, PlayerSettings.stableVolume) {
+        val enhancer = if (PlayerSettings.stableVolume) {
+            val sessionId = player.audioSessionId
+            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                runCatching {
+                    android.media.audiofx.LoudnessEnhancer(sessionId).apply {
+                        setTargetGain(350)
+                        enabled = true
+                    }
+                }.getOrNull()
+            } else null
+        } else null
+        onDispose { runCatching { enhancer?.release() } }
     }
-    LaunchedEffect(seekSequence) { if (seekSide != 0) { delay(700); seekSide = 0; seekSeconds = 0 } }
-    LaunchedEffect(ended) { if (ended) controlsVisible = true }
+    LaunchedEffect(controlsVisible, playing, buffering, ended, interaction, scrubbing, showMore, showOverflow) {
+        if (controlsVisible && (playing || buffering) && !ended && !scrubbing && !showMore && !showOverflow) {
+            delay(2000)
+            scheduledHide = true
+            controlsVisible = false
+        }
+    }
+    LaunchedEffect(seekSequence) { if (seekSide != 0) { delay(650); seekSide = 0; seekSeconds = 0 } }
+    LaunchedEffect(ended) { if (ended) { scheduledHide = false; controlsVisible = true } }
     fun seek(side: Int, tap: Offset) {
         if (!canSeek) return
         val step = PlayerSettings.doubleTapSeconds
@@ -285,66 +442,78 @@ internal class FullscreenActions(
             else -> resumeOrRetryPlayback(player, onRetryPlayback)
         }
     }
-    val chapter = segments.lastOrNull { it.startTimeSeconds * 1000L <= (if (scrubbing) scrubPosition else position) }?.title?.takeIf { it.isNotBlank() }
-    val scrim by animateFloatAsState(if (controlsVisible && speedHold == 0) 1f else 0f, tween(200), label = "scrim")
+    val chapter = if (controlsVisible || scrubbing) segments.lastOrNull { it.startTimeSeconds * 1000L <= (if (scrubbing) scrubPosition else position) }?.title?.takeIf { it.isNotBlank() } else null
+    val fadeExitMs = if (scheduledHide) 700 else 200 // integer/fade_duration_scheduled (700) vs fade_duration_fast (200)
+    val scrim by animateFloatAsState(if (controlsVisible && speedHold == 0) 1f else 0f, tween(if (controlsVisible && speedHold == 0) 200 else fadeExitMs), label = "scrim")
     BoxWithConstraints(modifier.fillMaxSize()) {
         val topGradient = minOf(180.dp, maxHeight * .6f)
         val wideScreen = maxWidth >= 599.dp // large_screen_width_for_chapters
         // Time and chapter text: extra_small_font_size (12 sp, 14 sp from sw600dp), system font at normal weight, like the APK.
         val barText = if (androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600) 14.sp else 12.sp
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrim }.background(Color.Black.copy(alpha = .3f))) {
-            Box(Modifier.fillMaxWidth().height(topGradient).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .55f), Color.Transparent))))
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(topGradient * .6f).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .45f)))))
+        if (scrim > 0f) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrim }.background(Color.Black.copy(alpha = .3f))) {
+                Box(Modifier.fillMaxWidth().height(topGradient).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .55f), Color.Transparent))))
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(topGradient * .6f).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .45f)))))
+            }
         }
-        Box(Modifier.fillMaxSize().pointerInput(player) {
-            detectTapGestures(
-                onTap = { tap ->
-                    val side = if (tap.x < size.width / 2f) -1 else 1
-                    // Right after a double tap YouTube treats further single taps on the same side as more seeking.
-                    if (seekSide == side) seek(side, tap) else { controlsVisible = !controlsVisible; interaction++ }
-                },
-                onDoubleTap = { tap -> controlsVisible = false; seek(if (tap.x < size.width / 2f) -1 else 1, tap) },
-                onLongPress = { press ->
-                    if (press.x < size.width / 3f && canSeek && !ended) {
-                        resumeAfterRewind = player.playWhenReady; player.pause(); speedHold = -1; controlsVisible = false
-                        rewindJob = scope.launch {
-                            val lower = if (isLive) liveSeekStart else 0L
-                            while (true) {
-                                val target = (player.currentPosition - 200L).coerceAtLeast(lower)
-                                player.seekTo(target); position = target
-                                if (target <= lower) break
-                                delay(100)
+        val baseViewConfig = LocalViewConfiguration.current
+        val playerViewConfig = remember(baseViewConfig) {
+            object : ViewConfiguration by baseViewConfig {
+                override val longPressTimeoutMillis: Long get() = 500L
+            }
+        }
+        CompositionLocalProvider(LocalViewConfiguration provides playerViewConfig) {
+            Box(Modifier.fillMaxSize().pointerInput(player) {
+                detectTapGestures(
+                    onTap = { tap ->
+                        val side = if (tap.x < size.width / 2f) -1 else 1
+                        // Right after a double tap YouTube treats further single taps on the same side as more seeking.
+                        if (seekSide == side) seek(side, tap) else { scheduledHide = false; controlsVisible = !controlsVisible; interaction++ }
+                    },
+                    onDoubleTap = { tap -> scheduledHide = false; controlsVisible = false; seek(if (tap.x < size.width / 2f) -1 else 1, tap) },
+                    onLongPress = { press ->
+                        if (press.x < size.width / 3f && canSeek && !ended) {
+                            resumeAfterRewind = player.playWhenReady; player.pause(); speedHold = -1; scheduledHide = false; controlsVisible = false
+                            rewindJob = scope.launch {
+                                val lower = if (isLive) liveSeekStart else 0L
+                                while (true) {
+                                    val target = (player.currentPosition - 200L).coerceAtLeast(lower)
+                                    player.seekTo(target); position = target
+                                    if (target <= lower) break
+                                    delay(100)
+                                }
                             }
+                        } else if (playing && !isLive && !ended) {
+                            normalSpeed = player.playbackParameters.speed
+                            player.setPlaybackSpeed(2f)
+                            speedHold = 1
+                            scheduledHide = false
+                            controlsVisible = false
                         }
-                    } else if (playing && !isLive && !ended) {
-                        normalSpeed = player.playbackParameters.speed
-                        player.setPlaybackSpeed(2f)
-                        speedHold = 1
-                        controlsVisible = false
-                    }
-                },
-                onPress = {
-                    try {
-                        tryAwaitRelease()
-                    } finally {
-                        when (speedHold) {
-                            1 -> player.setPlaybackSpeed(normalSpeed)
-                            -1 -> {
-                                rewindJob?.cancel()
-                                rewindJob = null
-                                if (resumeAfterRewind) player.play()
+                    },
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            when (speedHold) {
+                                1 -> player.setPlaybackSpeed(normalSpeed)
+                                -1 -> {
+                                    rewindJob?.cancel()
+                                    rewindJob = null
+                                    if (resumeAfterRewind) player.play()
+                                }
                             }
+                            speedHold = 0
                         }
-                        speedHold = 0
                     }
-                }
-            )
-        })
+                )
+            })
+        }
         if (seekSide != 0) SeekRipple(seekSide, seekSeconds, seekTap, seekSequence)
-        if (speedHold != 0) Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = .6f)).padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (speedHold < 0) { PlayerGlyph("forward", Modifier.size(14.dp).graphicsLayer { scaleX = -1f }); Spacer(Modifier.width(4.dp)) }
-            Text("2x", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            if (speedHold > 0) { Spacer(Modifier.width(4.dp)); PlayerGlyph("forward", Modifier.size(14.dp)) }
+        if (speedHold != 0) Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).height(32.dp).clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = .30f)).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (speedHold < 0) { PlayerGlyph("forward", Modifier.size(18.dp).graphicsLayer { scaleX = -1f }); Spacer(Modifier.width(4.dp)) }
+            Text("2x", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (speedHold > 0) { Spacer(Modifier.width(4.dp)); PlayerGlyph("forward", Modifier.size(18.dp)) }
         }
         // TimeBar ada di bawah lapisan kontrol: area sentuhnya menumpuk dengan tombol (mis. layar penuh), jadi tombol harus menang.
         // Di layar penuh YouTube bar progress ikut hilang saat kontrol disembunyikan (video "fokus"); di pemutar inline garis tipisnya tetap.
@@ -353,23 +522,29 @@ internal class FullscreenActions(
         val barEnd = if (scrubbing) scrubEnd else if (isLive) liveSeekEnd.takeIf { it > 0L } ?: liveBase else duration
         val barDuration = (barEnd - barStart).coerceAtLeast(if (isLive) 1L else 0L)
         val staticLiveBar = isLive && (!canSeek || liveBase <= 0L)
-        val absolutePosition = when {
-            !isLive -> if (scrubbing) scrubPosition else position
-            scrubbing -> scrubPosition
-            !behindLive && liveOffset != C.TIME_UNSET -> barEnd
-            liveBase > 0L -> position.coerceIn(barStart, barEnd)
-            else -> barEnd
+        val barPositionProvider: () -> Long = {
+            if (staticLiveBar && !scrubbing) barDuration else {
+                val absPos = when {
+                    !isLive -> if (scrubbing) scrubPosition else position
+                    scrubbing -> scrubPosition
+                    !behindLive && liveOffset != C.TIME_UNSET -> barEnd
+                    liveBase > 0L -> position.coerceIn(barStart, barEnd)
+                    else -> barEnd
+                }
+                (absPos - barStart).coerceIn(0L, barDuration)
+            }
         }
-        val barPosition = if (staticLiveBar && !scrubbing) barDuration else (absolutePosition - barStart).coerceIn(0L, barDuration)
-        val barBuffered = if (staticLiveBar) barDuration else (buffered - barStart).coerceIn(0L, barDuration)
-        AnimatedVisibility(speedHold == 0 && (!fullscreen || controlsVisible || scrubbing), enter = fadeIn(tween(150)), exit = fadeOut(tween(200)), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            TimeBar(position = barPosition, buffered = barBuffered, duration = barDuration, segments = segments, expanded = controlsVisible, fullscreen = fullscreen,
+        val barBufferedProvider: () -> Long = {
+            if (staticLiveBar) barDuration else (buffered - barStart).coerceIn(0L, barDuration)
+        }
+        AnimatedVisibility(speedHold == 0 && (!fullscreen || controlsVisible || scrubbing), enter = fadeIn(tween(200)), exit = fadeOut(tween(fadeExitMs)), modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            TimeBar(positionProvider = barPositionProvider, bufferedProvider = barBufferedProvider, duration = barDuration, segments = segments, expanded = controlsVisible, fullscreen = fullscreen,
                 enabled = if (isLive) liveBase > 0L && canSeek else duration > 0 && canSeek,
                 onScrub = { value, fine ->
                     if (!scrubbing) { scrubStart = barStart; scrubEnd = barEnd }
                     scrubbing = true; fineScrub = fine
                     scrubPosition = (scrubStart + value).coerceIn(scrubStart, scrubEnd)
-                    controlsVisible = true; interaction++
+                    scheduledHide = false; controlsVisible = true; interaction++
                 },
                 onScrubEnd = {
                     val target = if (isLive) scrubPosition.coerceIn(liveSeekStart, liveSeekEnd.coerceAtLeast(liveSeekStart)) else scrubPosition
@@ -382,12 +557,12 @@ internal class FullscreenActions(
                     val end = if (isLive) liveSeekEnd.coerceAtLeast(start) else duration
                     val target = (start + value).coerceIn(start, end)
                     if (isLive && target >= end) player.seekToDefaultPosition() else player.seekTo(target)
-                    position = target; controlsVisible = true; interaction++
+                    position = target; scheduledHide = false; controlsVisible = true; interaction++
                 },
-                onTap = { if (!controlsVisible) { controlsVisible = true; interaction++ } else scope.launch { val target = (barStart + it).coerceIn(barStart, barEnd); player.seekTo(target); position = target; interaction++ } },
+                onTap = { if (!controlsVisible) { scheduledHide = false; controlsVisible = true; interaction++ } else scope.launch { val target = (barStart + it).coerceIn(barStart, barEnd); player.seekTo(target); position = target; interaction++ } },
                 modifier = Modifier.padding(bottom = dock))
         }
-        AnimatedVisibility(controlsVisible && speedHold == 0, enter = fadeIn(tween(150)), exit = fadeOut(tween(200)), modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(controlsVisible && speedHold == 0, enter = fadeIn(tween(200)), exit = fadeOut(tween(fadeExitMs)), modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
                 if (!scrubbing) Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 2.dp, vertical = if (fullscreen) 12.dp else 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     ControlButton("Minimalkan video", { interaction++; onBack() }) { Image(painterResource(R.drawable.yt_chevron_down), null, modifier = Modifier.size(24.dp), colorFilter = ColorFilter.tint(Color.White)) }
@@ -397,22 +572,41 @@ internal class FullscreenActions(
                     }
                     else Spacer(Modifier.weight(1f))
                     if (fullscreen && hasChat && onToggleChatOverlay != null) {
-                        ControlButton(if (showChatOverlay) "Hide chat" else "Show chat", { interaction++; onToggleChatOverlay() }) {
+                        ControlButton(if (showChatOverlay) "Hide chat" else "Show chat", { interaction++; onToggleChatOverlay() }, width = YtStandardTouchTarget) {
                             Image(painterResource(if (showChatOverlay) R.drawable.yt_chat_on else R.drawable.yt_chat_off), contentDescription = "Chat", modifier = Modifier.size(24.dp))
                         }
                     }
-                    ControlButton(if (autoplay) "Turn off autoplay" else "Turn on autoplay", { interaction++; onAutoplay() }, width = 56.dp) {
-                        Box(Modifier.size(width = 42.dp, height = 24.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = .28f)), contentAlignment = if (autoplay) Alignment.CenterEnd else Alignment.CenterStart) {
-                            Box(Modifier.padding(2.dp).size(20.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
-                                Image(painterResource(if (autoplay) R.drawable.yt_autoplay_play else R.drawable.yt_autoplay_pause), null, modifier = Modifier.size(18.dp), colorFilter = ColorFilter.tint(Color.Black))
+                    ControlButton(if (autoplay) "Turn off autoplay" else "Turn on autoplay", { interaction++; onAutoplay() }, width = 52.dp) {
+                        val thumbOffset by animateDpAsState(if (autoplay) 18.dp else 2.dp, tween(160), label = "autoplayThumb")
+                        Box(
+                            Modifier
+                                .size(width = 40.dp, height = 24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF717171).copy(alpha = 0.78f))
+                        ) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.CenterStart)
+                                    .offset(x = thumbOffset)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(if (autoplay) Color.White else Color(0xFFA0A0A0)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painterResource(if (autoplay) R.drawable.yt_autoplay_play else R.drawable.yt_autoplay_pause),
+                                    null,
+                                    modifier = Modifier.size(14.dp),
+                                    colorFilter = ColorFilter.tint(if (autoplay) Color.Black else Color.White)
+                                )
                             }
                         }
                     }
-                    if (onCast != null) ControlButton("Cast", { interaction++; onCast() }, width = 48.dp) { Image(painterResource(R.drawable.yt_cast), null, modifier = Modifier.size(27.dp)) }
+                    if (onCast != null) ControlButton("Cast", { interaction++; onCast() }, width = 48.dp) { Image(painterResource(R.drawable.yt_cast), null, modifier = Modifier.size(24.dp)) }
                     ControlButton(if (subtitlesEnabled) "Captions on" else "Subtitle", { interaction++; if (hasSubtitles) onSubtitles() }, width = 48.dp) {
-                        Image(painterResource(if (subtitlesEnabled) R.drawable.yt_cc_active else R.drawable.yt_cc), contentDescription = null, modifier = Modifier.size(27.dp).graphicsLayer { alpha = if (hasSubtitles) 1f else .4f })
+                        Image(painterResource(if (subtitlesEnabled) R.drawable.yt_cc_active else R.drawable.yt_cc), contentDescription = null, modifier = Modifier.size(24.dp).graphicsLayer { alpha = if (hasSubtitles) 1f else .4f })
                     }
-                    ControlButton("Video settings", { interaction++; onSettings() }, width = 48.dp) { Image(painterResource(R.drawable.yt_settings), null, modifier = Modifier.size(27.dp)) }
+                    ControlButton("Video settings", { interaction++; onSettings() }, width = 48.dp) { Image(painterResource(R.drawable.yt_settings), null, modifier = Modifier.size(24.dp)) }
                 }
                 // YouTube: 56 dp play/pause in an 80 dp touch area, 40 dp previous/next in 48 dp, 24 dp apart (40 dp fullscreen).
                 if (!scrubbing) Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 40.dp else 24.dp)) {
@@ -425,7 +619,17 @@ internal class FullscreenActions(
                     CircleButton("Next video", 40, 48, enabled = onNext != null, onClick = { interaction++; onNext?.invoke() }) { Image(painterResource(R.drawable.yt_next), null, Modifier.size(24.dp)) }
                 }
                 if (hasMore && !scrubbing && onMoreVideo != null) MoreVideosChip(moreVideos.first(), Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp)) { interaction++; showMore = true }
-                if (hasActions && !scrubbing && actions != null) FullscreenActionRow(actions, showOverflow, { showOverflow = it }, { interaction++ }, Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp))
+                if (hasActions && !scrubbing && actions != null) FullscreenActionRow(
+                    actions = actions,
+                    overflowOpen = showOverflow,
+                    onOverflow = { showOverflow = it },
+                    onInteract = { interaction++ },
+                    slotSize = if (wideScreen) YtStandardTouchTarget else 44.dp,
+                    hasChat = hasChat && onToggleChatOverlay != null,
+                    showChatOverlay = showChatOverlay,
+                    onToggleChat = onToggleChatOverlay,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp)
+                )
                 Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = if (fullscreen) 16.dp else 10.dp, end = if (fullscreen) 4.dp else 6.dp, bottom = (if (fullscreen) 40.dp else 7.dp) + dock), verticalAlignment = Alignment.CenterVertically) {
                     if (isLive) {
                         if (!scrubbing) {
@@ -589,17 +793,18 @@ internal fun selectScrubFrameset(framesets: List<Frameset>): Frameset? =
  * Red time bar. Scrubbing starts after a horizontal slop; pulling the finger 40 dp above the bar switches to precise
  * seeking (one fifth of the movement). Chapters are separated by small gaps like YouTube.
  */
-@Composable private fun TimeBar(position: Long, buffered: Long, duration: Long, segments: List<StreamSegment>, expanded: Boolean, fullscreen: Boolean, enabled: Boolean,
+@Composable private fun TimeBar(positionProvider: () -> Long, bufferedProvider: () -> Long, duration: Long, segments: List<StreamSegment>, expanded: Boolean, fullscreen: Boolean, enabled: Boolean,
     onScrub: (Long, Boolean) -> Unit, onScrubEnd: () -> Unit, onScrubCancel: () -> Unit, onTap: (Long) -> Unit, onAccessibleSeek: (Long) -> Unit, modifier: Modifier = Modifier) {
     val seekLabel = stringResource(R.string.accessibility_seek)
-    val seekState = stringResource(R.string.accessibility_seek_position, playerClock(position), playerClock(duration))
+    val seekState = if (expanded) stringResource(R.string.accessibility_seek_position, playerClock(positionProvider()), playerClock(duration)) else ""
     val rewindLabel = stringResource(R.string.accessibility_rewind, PlayerSettings.doubleTapSeconds)
     val forwardLabel = stringResource(R.string.accessibility_forward, PlayerSettings.doubleTapSeconds)
     var width by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
-    val dot by animateDpAsState(if (dragging) 20.dp else if (expanded) 12.dp else 0.dp, tween(150), label = "scrubber")
+    val dot by animateDpAsState(if (dragging) 20.dp else if (expanded) 12.dp else 0.dp, tween(200), label = "scrubber")
+    val highlight by animateFloatAsState(if (expanded || dragging) 1f else 0f, tween(200), label = "timeBarHighlight")
     val thickness = if (dragging) 4.dp else if (expanded) 3.dp else 2.dp
-    val sideDp by animateDpAsState(if (fullscreen) 16.dp else if (expanded || dragging) 12.dp else 0.dp, tween(150), label = "timeBarSide")
+    val sideDp by animateDpAsState(if (fullscreen) 16.dp else 0.dp, tween(200), label = "timeBarSide")
     val side = with(LocalDensity.current) { sideDp.toPx() }
     val currentScrub by rememberUpdatedState(onScrub)
     val currentEnd by rememberUpdatedState(onScrubEnd)
@@ -612,11 +817,14 @@ internal fun selectScrubFrameset(framesets: List<Frameset>): Frameset? =
     Box(modifier.fillMaxWidth().height(if (fullscreen) 56.dp else if (expanded || dragging) 28.dp else 16.dp).padding(bottom = if (fullscreen) 24.dp else 0.dp).onSizeChanged { width = it.width }
         .then(if (enabled && duration > 0L) Modifier.semantics {
             contentDescription = seekLabel
-            stateDescription = seekState
-            progressBarRangeInfo = ProgressBarRangeInfo((position / 1000L).toFloat().coerceIn(0f, duration / 1000f), 0f..(duration / 1000f))
+            if (expanded) {
+                val pos = positionProvider()
+                stateDescription = seekState
+                progressBarRangeInfo = ProgressBarRangeInfo((pos / 1000L).toFloat().coerceIn(0f, duration / 1000f), 0f..(duration / 1000f))
+            }
             customActions = listOf(
-                CustomAccessibilityAction(rewindLabel) { onAccessibleSeek((position - PlayerSettings.doubleTapSeconds * 1000L).coerceAtLeast(0L)); true },
-                CustomAccessibilityAction(forwardLabel) { onAccessibleSeek((position + PlayerSettings.doubleTapSeconds * 1000L).coerceAtMost(duration)); true },
+                CustomAccessibilityAction(rewindLabel) { onAccessibleSeek((positionProvider() - PlayerSettings.doubleTapSeconds * 1000L).coerceAtLeast(0L)); true },
+                CustomAccessibilityAction(forwardLabel) { onAccessibleSeek((positionProvider() + PlayerSettings.doubleTapSeconds * 1000L).coerceAtMost(duration)); true },
             )
             setProgress { seconds ->
                 if (!seconds.isFinite()) false else {
@@ -635,9 +843,13 @@ internal fun selectScrubFrameset(framesets: List<Frameset>): Frameset? =
                 val gestureSpan = (currentWidth - 2 * gestureSide).coerceAtLeast(1f)
                 fun at(x: Float): Long = if (gestureDuration <= 0L) 0L else
                     (((x - gestureSide) / gestureSpan).coerceIn(0f, 1f) * gestureDuration).toLong()
-                val slop = viewConfiguration.touchSlop
-                val pull = 40.dp.toPx()
+                val scrubSlop = 5.dp.toPx() // horizontal_touch_offset_to_start_scrubbing (5dp)
+                val startFine = 15.dp.toPx() // vertical_touch_offset_to_start_fine_scrubbing (15dp)
+                val enterFine = 45.dp.toPx() // vertical_touch_offset_to_enter_fine_scrubbing (45dp)
+                val exitFine = 45.dp.toPx() // vertical_touch_offset_to_exit_fine_scrubbing (45dp)
                 var scrubbing = false
+                var fine = false
+                var fineAnchorY = down.position.y
                 var moved = false
                 var released = false
                 var value = at(down.position.x)
@@ -650,12 +862,26 @@ internal fun selectScrubFrameset(framesets: List<Frameset>): Frameset? =
                         val dx = change.position.x - down.position.x
                         val dy = change.position.y - down.position.y
                         if (!scrubbing) {
-                            if (abs(dx) > slop || abs(dy) > slop) moved = true
-                            if (abs(dx) > slop && abs(dx) >= abs(dy)) { scrubbing = true; dragging = true; value = at(change.position.x); lastX = change.position.x; change.consume(); currentScrub(value, false) }
-                            else if (moved) break
+                            if (abs(dx) > scrubSlop || abs(dy) > startFine) moved = true
+                            if (abs(dx) > scrubSlop && abs(dx) >= abs(dy)) {
+                                scrubbing = true; dragging = true; fine = false; fineAnchorY = change.position.y
+                                value = at(change.position.x); lastX = change.position.x; change.consume(); currentScrub(value, false)
+                            } else if (moved && abs(dy) > startFine) break
                         } else {
                             change.consume()
-                            val fine = down.position.y - change.position.y > pull
+                            if (!fine) {
+                                fineAnchorY = maxOf(fineAnchorY, change.position.y)
+                                if (fineAnchorY - change.position.y >= enterFine) {
+                                    fine = true
+                                    fineAnchorY = change.position.y
+                                }
+                            } else {
+                                fineAnchorY = minOf(fineAnchorY, change.position.y)
+                                if (change.position.y - fineAnchorY >= exitFine) {
+                                    fine = false
+                                    fineAnchorY = change.position.y
+                                }
+                            }
                             value = if (fine) (value + ((change.position.x - lastX) / gestureSpan * gestureDuration * .2f).toLong()).coerceIn(0L, gestureDuration) else at(change.position.x)
                             lastX = change.position.x
                             currentScrub(value, fine)
@@ -669,26 +895,42 @@ internal fun selectScrubFrameset(framesets: List<Frameset>): Frameset? =
             }
         }) {
         Canvas(Modifier.fillMaxSize()) {
-            // Inline: bar selebar video di tepi bawah (titik merah menumpang di atasnya); layar penuh: bar bersisi 16 dp di tengah area sentuh.
-            val y = if (fullscreen) size.height / 2f else if (expanded || dragging) size.height - maxOf(4.5.dp.toPx(), dot.toPx() / 2 + 1.dp.toPx()) else size.height - thickness.toPx() / 2f
+            // Inline: bar selebar video di tepi bawah dengan titik scrubber tepat di tengah garis; layar penuh: bar bersisi 16 dp di tengah area sentuh.
+            val y = if (fullscreen) size.height / 2f else size.height - thickness.toPx() / 2f
             val left = side; val right = size.width - side; val span = right - left
             fun x(value: Long) = left + if (duration > 0) span * (value.toFloat() / duration).coerceIn(0f, 1f) else 0f
             val h = thickness.toPx()
             val gap = (if (dragging) 3.dp else 2.dp).toPx()
             val corner = CornerRadius(h / 2f, h / 2f)
             val edges = listOf(left) + chapterStarts.map { left + span * it } + right
-            fun piece(color: Color, until: Float) {
+            fun piece(until: Float, color: Color? = null, brush: Brush? = null, alpha: Float = 1f) {
                 for (i in 0 until edges.size - 1) {
                     val a = edges[i] + if (i > 0) gap / 2 else 0f
                     val b = minOf(edges[i + 1] - if (i < edges.size - 2) gap / 2 else 0f, until)
-                    if (b > a) drawRoundRect(color, Offset(a, y - h / 2), Size(b - a, h), corner)
+                    if (b <= a) continue
+                    if (brush != null) drawRoundRect(brush, Offset(a, y - h / 2), Size(b - a, h), corner, alpha = alpha)
+                    else if (color != null) drawRoundRect(color, Offset(a, y - h / 2), Size(b - a, h), corner, alpha = alpha)
                 }
             }
-            piece(Color.White.copy(alpha = .20f), right)
-            piece(Color.White.copy(alpha = .70f), x(buffered))
-            piece(PlayedRed, x(position))
+            piece(until = right, color = Color.White.copy(alpha = .20f))
+            val pos = positionProvider()
+            if (highlight > 0f) piece(until = x(bufferedProvider()), color = Color.White.copy(alpha = .70f * highlight))
+            val playedEnd = x(pos)
+            if (playedEnd > left) {
+                if (highlight < 1f) piece(until = playedEnd, color = Color.White.copy(alpha = .80f)) // inline_time_bar_colorized_bar_played_color_dark (#CCFFFFFF)
+                if (highlight > 0f) {
+                    val cairoBrush = Brush.horizontalGradient(
+                        0.0f to PlayedRed,
+                        0.8f to PlayedRed,
+                        1.0f to PlayedMagenta,
+                        startX = left,
+                        endX = maxOf(playedEnd, left + 1f)
+                    )
+                    piece(until = playedEnd, brush = cairoBrush, alpha = highlight)
+                }
+            }
             if (dot > 0.dp) {
-                val dotX = x(position).coerceIn(dot.toPx() / 2, (size.width - dot.toPx() / 2).coerceAtLeast(dot.toPx() / 2))
+                val dotX = x(pos).coerceIn(dot.toPx() / 2, (size.width - dot.toPx() / 2).coerceAtLeast(dot.toPx() / 2))
                 drawCircle(Color.Black.copy(alpha = .35f), radius = dot.toPx() / 2 + 1.dp.toPx(), center = Offset(dotX, y))
                 drawCircle(PlayedRed, radius = dot.toPx() / 2, center = Offset(dotX, y))
             }
@@ -728,25 +970,66 @@ private fun seekArcShape(side: Int) = GenericShape { size, _ ->
     }
 }
 
-/** Baris aksi di bawah layar penuh: pil gelap berisi suka, tidak suka, komentar, simpan, bagikan, dan menu lainnya. */
-@Composable private fun FullscreenActionRow(actions: FullscreenActions, overflowOpen: Boolean, onOverflow: (Boolean) -> Unit, onInteract: () -> Unit, modifier: Modifier = Modifier) {
-    @Composable fun Slot(label: String, icon: Int, onClick: () -> Unit) {
-        Box(Modifier.size(width = 46.dp, height = 40.dp).clip(CircleShape).clickable { onInteract(); onClick() }.semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-            Image(painterResource(icon), null, Modifier.size(24.dp))
+/** Baris aksi cepat di bawah layar penuh (gaya Delhi Quick Actions pill): kapsul gelap semi-transparan berisi suka, tidak suka, komentar, live chat, simpan, bagikan, dan menu lainnya. */
+@Composable private fun FullscreenActionRow(
+    actions: FullscreenActions,
+    overflowOpen: Boolean,
+    onOverflow: (Boolean) -> Unit,
+    onInteract: () -> Unit,
+    slotSize: Dp = YtStandardTouchTarget,
+    hasChat: Boolean = false,
+    showChatOverlay: Boolean = false,
+    onToggleChat: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    @Composable fun Slot(label: String, icon: Int, tint: Color? = null, onClick: () -> Unit) {
+        Box(
+            Modifier
+                .size(width = slotSize, height = slotSize)
+                .clip(CircleShape)
+                .clickable { onInteract(); onClick() }
+                .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painterResource(icon),
+                null,
+                Modifier.size(if (slotSize >= YtStandardTouchTarget) 24.dp else 22.dp),
+                colorFilter = tint?.let(ColorFilter::tint)
+            )
         }
     }
-    Row(modifier.height(40.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = .4f)).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Slot(if (actions.rating == 1) "Remove like" else "Like", if (actions.rating == 1) R.drawable.yt_fs_like_on else R.drawable.yt_fs_like, actions.onLike)
-        Slot(if (actions.rating == -1) "Remove dislike" else "Dislike", if (actions.rating == -1) R.drawable.yt_fs_dislike_on else R.drawable.yt_fs_dislike, actions.onDislike)
-        Slot("Comments", R.drawable.yt_fs_comment, actions.onComments)
-        Slot("Save", if (actions.saved) R.drawable.yt_fs_save_on else R.drawable.yt_fs_save, actions.onSave)
-        Slot("Share", R.drawable.yt_fs_share, actions.onShare)
+    Row(
+        modifier
+            .height(slotSize)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.58f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Slot(if (actions.rating == 1) "Remove like" else "Like", if (actions.rating == 1) R.drawable.yt_fs_like_on else R.drawable.yt_fs_like, onClick = actions.onLike)
+        Slot(if (actions.rating == -1) "Remove dislike" else "Dislike", if (actions.rating == -1) R.drawable.yt_fs_dislike_on else R.drawable.yt_fs_dislike, onClick = actions.onDislike)
+        Slot("Comments", R.drawable.yt_fs_comment, onClick = actions.onComments)
+        if (hasChat && onToggleChat != null) {
+            Slot(
+                if (showChatOverlay) "Hide live chat" else "Show live chat",
+                R.drawable.yt_fs_chat,
+                tint = if (showChatOverlay) Color.White else Color.White.copy(alpha = 0.85f),
+                onClick = onToggleChat
+            )
+        }
+        Slot("Save", if (actions.saved) R.drawable.yt_fs_save_on else R.drawable.yt_fs_save, onClick = actions.onSave)
+        Slot("Share", R.drawable.yt_fs_share, onClick = actions.onShare)
         Box {
             Slot("More", R.drawable.yt_fs_more) { onOverflow(true) }
-            DropdownMenu(expanded = overflowOpen, onDismissRequest = { onOverflow(false) }) {
-                DropdownMenuItem(text = { Text("Download") }, onClick = { onOverflow(false); actions.onDownload() })
-                DropdownMenuItem(text = { Text("Copy link") }, onClick = { onOverflow(false); actions.onCopyLink() })
-                DropdownMenuItem(text = { Text("Open in YouTube") }, onClick = { onOverflow(false); actions.onOpenInYouTube() })
+            FlufMenu(
+                expanded = overflowOpen,
+                onDismissRequest = { onOverflow(false) },
+            ) {
+                DropdownMenuItem(text = { Text("Download", color = TextPrimary) }, onClick = { onOverflow(false); actions.onDownload() })
+                DropdownMenuItem(text = { Text("Copy link", color = TextPrimary) }, onClick = { onOverflow(false); actions.onCopyLink() })
+                DropdownMenuItem(text = { Text("Open in YouTube", color = TextPrimary) }, onClick = { onOverflow(false); actions.onOpenInYouTube() })
             }
         }
     }

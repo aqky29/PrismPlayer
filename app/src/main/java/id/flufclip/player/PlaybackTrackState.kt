@@ -1,4 +1,4 @@
-package id.flufclip.player
+﻿package id.flufclip.player
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -16,6 +16,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
@@ -57,15 +58,28 @@ internal class PlaybackTrackState {
         val manifest = if (forceDirect) PlaybackManifest.NONE else playbackManifest(isLive, hlsUrl, dashUrl, allowLiveDash)
         val adaptive = manifest != PlaybackManifest.NONE
         android.util.Log.d("FlufMedia", "type=${info.streamType} dur=${info.duration} hls=${hlsUrl?.length ?: -1} dash=${dashUrl?.length ?: -1} manifest=$manifest live=$isLive")
+        val adaptiveMaxHeight = when (qualityMode) {
+            "high", "advanced" -> Int.MAX_VALUE
+            "data" -> 480
+            else -> maxVideoHeight
+        }
         val wantedHeight = when {
-            adaptive -> stream?.height?.takeIf { it > 0 } ?: maxVideoHeight
-            stream == null -> maxVideoHeight
+            adaptive -> stream?.height?.takeIf { it > 0 } ?: adaptiveMaxHeight
+            stream == null -> adaptiveMaxHeight
             else -> Int.MAX_VALUE
         }
         val parameters = player.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE, wantedHeight)
+            .clearViewportSizeConstraints()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedSubtitle == null)
-        if (stream != null) parameters.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        if (stream != null || qualityMode != "advanced" || manifest != activeManifest) {
+            parameters.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        }
         player.trackSelectionParameters = parameters.build()
+        // HLS VOD YouTube mencampur varian VP9 dan H.264 dalam satu grup; pindah codec memaksa decoder dibuat ulang.
+        // Live DASH tetap butuh campuran agar bisa naik ke representasi VP9/AV1 1440p+ yang disisipkan.
+        (player.trackSelector as? DefaultTrackSelector)?.let { selector ->
+            selector.setParameters(selector.buildUponParameters().setAllowVideoMixedMimeTypeAdaptiveness(isLive))
+        }
         val factory = youTubeMediaSourceFactory(context)
         val artwork = info.thumbnails.lastOrNull()?.url?.takeIf { it.isNotBlank() }?.let(Uri::parse)
         val metadata = MediaMetadata.Builder()
@@ -76,7 +90,12 @@ internal class PlaybackTrackState {
         fun media(url: String, manifestMime: String? = null): MediaItem {
             val builder = MediaItem.Builder().setUri(url).setMediaId(mediaKey).setMediaMetadata(metadata)
             if (manifestMime != null) builder.setMimeType(manifestMime)
-            if (isLive) builder.setLiveConfiguration(liveMediaConfiguration())
+            if (isLive) {
+                builder.setLiveConfiguration(
+                    if (manifestMime == MimeTypes.APPLICATION_MPD) liveDashMediaConfiguration()
+                    else liveMediaConfiguration()
+                )
+            }
             selectedSubtitle?.takeIf { it.isUrl && it.content.isNotBlank() }?.let { sub ->
                 val mime = when (sub.format?.suffix?.lowercase()) { "vtt" -> MimeTypes.TEXT_VTT; "ttml" -> MimeTypes.APPLICATION_TTML; "srt" -> MimeTypes.APPLICATION_SUBRIP; else -> null }
                 if (mime != null) builder.setSubtitleConfigurations(listOf(MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.content)).setMimeType(mime).setLanguage(sub.languageTag).setSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_DEFAULT).build()))
@@ -87,14 +106,14 @@ internal class PlaybackTrackState {
         val effectiveAudio = audio ?: audioTracks(info).firstOrNull()
         val source = when {
             manifest == PlaybackManifest.HLS -> factory.createMediaSource(media(hlsUrl!!, MimeTypes.APPLICATION_M3U8))
-            manifest == PlaybackManifest.DASH && isLive -> youTubeLiveDashSource(context, media(dashUrl!!, MimeTypes.APPLICATION_MPD))
-            manifest == PlaybackManifest.DASH -> factory.createMediaSource(media(dashUrl!!, MimeTypes.APPLICATION_MPD))
+            manifest == PlaybackManifest.DASH && isLive -> youTubeLiveDashSource(context, media(dashUrl!!, MimeTypes.APPLICATION_MPD), info.videoOnlyStreams, info.audioStreams)
+            manifest == PlaybackManifest.DASH -> youTubeDashSource(context, media(dashUrl!!, MimeTypes.APPLICATION_MPD), info.videoOnlyStreams)
             stream != null && stream.deliveryMethod == DeliveryMethod.HLS -> factory.createMediaSource(media(stream.content, MimeTypes.APPLICATION_M3U8))
             stream != null && stream.isVideoOnly && effectiveAudio != null -> MergingMediaSource(factory.createMediaSource(media(stream.content)), factory.createMediaSource(plain(effectiveAudio.content)))
             stream != null -> factory.createMediaSource(media(stream.content))
             stream == null && hlsUrl != null -> factory.createMediaSource(media(hlsUrl, MimeTypes.APPLICATION_M3U8))
-            dashUrl != null && isLive -> youTubeLiveDashSource(context, media(dashUrl, MimeTypes.APPLICATION_MPD))
-            dashUrl != null -> factory.createMediaSource(media(dashUrl, MimeTypes.APPLICATION_MPD))
+            dashUrl != null && isLive -> youTubeLiveDashSource(context, media(dashUrl, MimeTypes.APPLICATION_MPD), info.videoOnlyStreams, info.audioStreams)
+            dashUrl != null -> youTubeDashSource(context, media(dashUrl, MimeTypes.APPLICATION_MPD), info.videoOnlyStreams)
             else -> error("No playable video format is available.")
         }
         if (position > 0) player.setMediaSource(source, position) else player.setMediaSource(source)
@@ -264,17 +283,18 @@ internal fun configurePreferredAudio(player: ExoPlayer, info: StreamInfo, prefer
         .clearOverridesOfType(C.TRACK_TYPE_AUDIO).setPreferredAudioLanguages(*languages.toTypedArray()).build()
 }
 
-/** Sumber media satu Short. mediaId = videoKey, supaya item di daftar putar pemutar bisa dikenali. */
+/** Sumber media satu Short (memakai [ShortsMediaCache] lokal). mediaId = videoKey. */
 internal fun shortSource(context: Context, info: StreamInfo, stream: VideoStream?, audio: AudioStream?): MediaSource {
     val key = videoKey(info.url)
-    val factory = youTubeMediaSourceFactory(context)
+    val cachedDataSource = ShortsMediaCache.dataSourceFactory(context)
+    val factory = youTubeMediaSourceFactory(context, cachedDataSource)
     fun item(url: String) = MediaItem.Builder().setUri(url).setMediaId(key).build()
     return when {
-        stream != null && stream.deliveryMethod == DeliveryMethod.HLS -> youTubeHlsSource(context, stream.content, key)
+        stream != null && stream.deliveryMethod == DeliveryMethod.HLS -> youTubeHlsSource(context, stream.content, key, dataSourceFactory = cachedDataSource)
         stream != null && stream.isVideoOnly && audio != null -> MergingMediaSource(factory.createMediaSource(item(stream.content)), factory.createMediaSource(MediaItem.fromUri(audio.content)))
         stream != null && !stream.isVideoOnly -> factory.createMediaSource(item(stream.content))
-        stream == null && !info.hlsUrl.isNullOrBlank() -> youTubeHlsSource(context, info.hlsUrl, key)
-        stream == null && !info.dashMpdUrl.isNullOrBlank() -> youTubeDashSource(context, info.dashMpdUrl, key)
+        stream == null && !info.hlsUrl.isNullOrBlank() -> youTubeHlsSource(context, info.hlsUrl, key, dataSourceFactory = cachedDataSource)
+        stream == null && !info.dashMpdUrl.isNullOrBlank() -> youTubeDashSource(context, info.dashMpdUrl, key, dataSourceFactory = cachedDataSource)
         else -> error("No playable video format is available.")
     }
 }

@@ -18,7 +18,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.togetherWith
@@ -71,6 +73,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
@@ -120,11 +123,13 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -143,6 +148,29 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 
+private data class RegularWatchShortsBackup(
+    val info: StreamInfo?,
+    val pending: PendingVideo?,
+    val positionMs: Long,
+    val playbackSpeed: Float,
+    val queue: List<StreamInfoItem>,
+    val queueLoopMode: QueueLoopMode,
+    val queueShuffled: Boolean,
+    val queueOriginalOrder: List<StreamInfoItem>?,
+    val activePlaylistId: String?,
+    val activePlaylistTitle: String?,
+    val activePlaylistCount: String?,
+    val qualityMode: String,
+    val quality: VideoStream?,
+    val selectedAudio: AudioStream?,
+    val forceDirectPlayback: Boolean,
+    val manualAudioOverride: Boolean,
+    val attemptedAudioFallback: String?,
+    val selectedSubtitle: SubtitlesStream?,
+    val lastSubtitle: SubtitlesStream?,
+    val liveDashFallbackVideoKey: String?,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun App() {
     val context = LocalContext.current
@@ -158,6 +186,20 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             homeEntries = HomeFeedCache.readEntries(homeCachePrefs)
             restoreCachedChips(HomeFeedCache.readChips(homeCachePrefs))
         }
+    }
+    var homeRefreshedSinceLaunch by remember(YouTubeAuth.sessionScopeId) { mutableStateOf(false) }
+    // The feed stays under the watch page while the player moves, so the mini player lands on the feed it returns to.
+    val gridState = rememberLazyGridState()
+    // Channel memakai grid yang sama dengan beranda: posisi beranda disimpan saat channel dibuka dan dipulihkan saat kembali.
+    var feedScrollBeforeChannel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val browseEnter = remember { Animatable(1f) }
+    var channelLoadJob by remember { mutableStateOf<Job?>(null) }
+    var channelEnrichJob by remember { mutableStateOf<Job?>(null) }
+    fun cancelChannelJobs() {
+        channelLoadJob?.cancel()
+        channelLoadJob = null
+        channelEnrichJob?.cancel()
+        channelEnrichJob = null
     }
     var showLoginDialog by remember { mutableStateOf(false) }
     var addLoginAccount by remember { mutableStateOf(false) }
@@ -194,7 +236,17 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val browse = remember { BrowseState() }
     var accountPlaylist by remember(YouTubeAuth.sessionRevision) { mutableStateOf<AccountPlaylist?>(null) }
     var savePlaylistVideoId by remember(YouTubeAuth.sessionRevision) { mutableStateOf<String?>(null) }
+    var saveQueueVideoIds by remember(YouTubeAuth.sessionRevision) { mutableStateOf<List<String>?>(null) }
+    var homeComments by remember(YouTubeAuth.sessionRevision) { mutableStateOf<Pair<StreamInfoItem, StreamInfo>?>(null) }
+    var homeCommentsLoading by remember { mutableStateOf(false) }
     savePlaylistVideoId?.let { id -> SavePlaylistDialog(id, onDismiss = { savePlaylistVideoId = null }, onSelectedPlaylists = { Engagement.setPlaylists(id, it) }) }
+    saveQueueVideoIds?.let { ids ->
+        SaveQueueToPlaylistDialog(
+            videoIds = ids,
+            onDismiss = { saveQueueVideoIds = null },
+            onSaved = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() }
+        )
+    }
     var channelDownloadTarget by remember { mutableStateOf<StreamInfo?>(null) }
     var selected by remember { mutableStateOf<StreamInfo?>(null) }
     var pendingVideo by remember { mutableStateOf<PendingVideo?>(null) }
@@ -202,7 +254,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     var inlineCandidate by remember { mutableStateOf<StreamInfoItem?>(null) }
     var inlineInfo by remember { mutableStateOf<StreamInfo?>(null) }
     var inlineJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var inlineMuted by remember { mutableStateOf(true) }
+    var inlineMuted by remember { mutableStateOf(PlayerSettings.inlineStartMuted) }
     var inlineCcEnabled by remember { mutableStateOf(false) }
     val watchPrefs = remember { context.getSharedPreferences("watch_history", Context.MODE_PRIVATE) }
     var watchHistory by remember { mutableStateOf(WatchHistory.read(watchPrefs)) }
@@ -211,6 +263,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val accountHistory = remember(accountHistorySession, accountHistoryLoggedIn) { AccountHistoryState(accountHistoryLoggedIn) }
     val hidden = remember { HiddenFeedItems(context.getSharedPreferences("home_recommendations", Context.MODE_PRIVATE)) }
     var showHistory by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var mainTab by remember { mutableStateOf("home") }
     LaunchedEffect(accountHistorySession, accountHistoryLoggedIn, mainTab, showHistory, accountHistory.request) {
         if (!accountHistoryLoggedIn || (mainTab != "you" && !showHistory)) return@LaunchedEffect
@@ -279,12 +332,20 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val shorts = remember { ShortsFeedState() }
     val shortsResolver = remember(YouTubeAuth.sessionRevision) { ShortsResolver(scope, context) }
     var autoplay by remember { mutableStateOf(watchPrefs.getBoolean("autoplay", true)) }
-    var maxVideoHeight by remember { mutableIntStateOf(watchPrefs.getInt("max_video_height", 720)) }
+    var maxVideoHeight by remember { mutableIntStateOf(PlayerSettings.effectiveMaxVideoHeight(context)) }
     var queue by remember { mutableStateOf<List<StreamInfoItem>>(emptyList()) }
+    var queueLoopMode by remember { mutableStateOf(QueueLoopMode.OFF) }
+    var queueShuffled by remember { mutableStateOf(false) }
+    var queueOriginalOrder by remember { mutableStateOf<List<StreamInfoItem>?>(null) }
     var activePlaylistId by remember { mutableStateOf<String?>(null) }
     var activePlaylistTitle by remember { mutableStateOf<String?>(null) }
     var activePlaylistCount by remember { mutableStateOf<String?>(null) }
     var playlistQueueJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun resetQueueModes() {
+        queueLoopMode = QueueLoopMode.OFF
+        queueShuffled = false
+        queueOriginalOrder = null
+    }
     var shortsMode by remember { mutableStateOf(false) }
     var minimized by remember { mutableStateOf(false) }
     val miniState = remember { MiniPlayerState(scope) }
@@ -292,6 +353,50 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     LaunchedEffect(minimized) { if (minimized) miniState.show() }
     var fullscreen by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableStateOf<Float?>(null) }
+    val minimizeAnim = remember { Animatable(0f) }
+    val minimizeSpring = remember {
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 380f,
+        )
+    }
+    fun dragMinimize(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        dragProgress = clamped
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            minimizeAnim.snapTo(clamped)
+        }
+    }
+    fun settleMinimize(toMinimized: Boolean, velocityDpPerSec: Float = 0f, travelDp: Float = 400f) {
+        dragProgress = null
+        minimized = toMinimized
+        val target = if (toMinimized) 1f else 0f
+        val initialVelocity = (velocityDpPerSec / travelDp.coerceAtLeast(180f)).coerceIn(-6f, 6f)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            minimizeAnim.animateTo(target, minimizeSpring, initialVelocity = initialVelocity)
+        }
+    }
+    fun cancelMinimizeDrag() {
+        dragProgress = null
+        val target = if (minimized) 1f else 0f
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            minimizeAnim.animateTo(target, minimizeSpring)
+        }
+    }
+    LaunchedEffect(fullscreen, minimized) {
+        if (dragProgress != null) return@LaunchedEffect
+        val target = if (fullscreen) 0f else if (minimized) 1f else 0f
+        if (minimizeAnim.isRunning && minimizeAnim.targetValue == target) return@LaunchedEffect
+        if (kotlin.math.abs(minimizeAnim.value - target) < 0.001f) {
+            if (minimizeAnim.value != target) minimizeAnim.snapTo(target)
+            return@LaunchedEffect
+        }
+        if (fullscreen) {
+            minimizeAnim.snapTo(0f)
+        } else {
+            minimizeAnim.animateTo(target, minimizeSpring)
+        }
+    }
     val fallbackChips = remember { listOf("All", "Music", "Gaming", "News", "Movies", "Sports", "Live").map { HomeChip(it) } }
     val visibleChips = if (feedState.homeChips.isNotEmpty()) feedState.homeChips else fallbackChips
     val topics = remember { listOf("video terbaru", "musik terbaru", "game terbaru", "sains teknologi terbaru", "film terbaru", "olahraga terbaru") }
@@ -332,11 +437,10 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         else if (choice != null) android.widget.Toast.makeText(context, "Storage permission is required to save to the Download folder", android.widget.Toast.LENGTH_LONG).show()
     }
     // Status suka/simpan/subscribe dimiliki Engagement dan dipisahkan menurut sesi akun, bukan map lokal per layar.
-    val rateWatch: (StreamInfo, Int) -> Unit = { target, direction ->
+    val rateVideo: (String, String?, Int) -> Unit = { videoId, uploaderUrl, direction ->
         if (!YouTubeAuth.isLoggedIn) { android.widget.Toast.makeText(context, "Sign in to rate videos", android.widget.Toast.LENGTH_SHORT).show(); showLoginDialog = true }
         else {
-            val videoId = target.id.ifBlank { videoKey(target.url) }
-            val channelId = Regex("/channel/(UC[\\w-]{22})").find(target.uploaderUrl.orEmpty())?.groupValues?.get(1)
+            val channelId = Regex("/channel/(UC[\\w-]{22})").find(uploaderUrl.orEmpty())?.groupValues?.get(1)
             val first = Engagement.toggleRating(videoId, direction)
             if (first != null) scope.launch {
                 var request: RatingRequest? = first
@@ -361,6 +465,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
     }
+    val rateWatch: (StreamInfo, Int) -> Unit = { target, direction -> rateVideo(target.id.ifBlank { videoKey(target.url) }, target.uploaderUrl, direction) }
     val saveWatch: (StreamInfo) -> Unit = { target ->
         val key = videoKey(target.url)
         if (!YouTubeAuth.isLoggedIn) { android.widget.Toast.makeText(context, "Sign in to save videos", android.widget.Toast.LENGTH_SHORT).show(); showLoginDialog = true }
@@ -420,6 +525,8 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val startDownload: (StreamInfo, Int, Boolean) -> Unit = { target, height, audio ->
         if (downloadState.running) {
             android.widget.Toast.makeText(context, "Wait for the current download to finish", android.widget.Toast.LENGTH_SHORT).show()
+        } else if (PlayerSettings.downloadWifiOnly && !isOnWifi(context)) {
+            android.widget.Toast.makeText(context, "Downloads are set to Wi-Fi only", android.widget.Toast.LENGTH_SHORT).show()
         } else {
             val choice = DownloadChoice(target.url, height, audio, DownloadVideo(target.url, target.name, target.uploaderName.orEmpty(), target.uploaderUrl.orEmpty(), target.thumbnails.lastOrNull()?.url.orEmpty(), target.uploaderAvatars.lastOrNull()?.url.orEmpty(), target.duration.coerceAtLeast(0) * 1000, target.viewCount, target.likeCount, target.uploaderSubscriberCount, target.description?.content.orEmpty()))
             when {
@@ -445,29 +552,50 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     /** Panel "Bab" terbuka: di halaman tonton sebagai panel bawah, di layar penuh menempel di samping seperti komentar. */
     var chaptersOpen by remember { mutableStateOf(false) }
     val player = remember { PlaybackSessionHost.obtainOnlinePlayer(context.applicationContext) }
-    DisposableEffect(player) {
-        val analytics = object : AnalyticsListener {
+    val shortsPreloader = remember(player) { ShortsPreloader(context, player) }
+    DisposableEffect(shortsPreloader) { onDispose { shortsPreloader.clear() } }
+    val dualSecondary = if (PlayerSettings.dualModeEnabled && !shortsMode && dualController.secondaryAllocated)
+        PlaybackSessionHost.currentSecondaryPlayer() else null
+    if (dualSecondary != null) {
+        LaunchedEffect(player, dualSecondary) {
+            balanceDualPlayback(context, dualController, player, dualSecondary)
+        }
+    }
+    DisposableEffect(player, dualSecondary) {
+        fun listener(player: ExoPlayer, tag: String) = object : AnalyticsListener {
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                if (dualSecondary != null) android.util.Log.d(tag, "dropped=$droppedFrames elapsedMs=$elapsedMs")
+            }
             override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
-                android.util.Log.d("FlufPlayback", "state=$state pos=${player.currentPosition} buffer=${player.bufferedPosition} total=${player.totalBufferedDuration} loading=${player.isLoading} live=${player.isCurrentMediaItemLive}")
+                android.util.Log.d(tag, "state=$state pos=${player.currentPosition} buffer=${player.bufferedPosition} total=${player.totalBufferedDuration} loading=${player.isLoading} live=${player.isCurrentMediaItemLive}")
             }
             override fun onLoadError(eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
                 error: java.io.IOException, wasCanceled: Boolean) {
                 val status = (error as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
-                android.util.Log.w("FlufPlayback", "loadError id=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} track=${mediaLoadData.trackType} cause=${error.javaClass.simpleName} http=$status canceled=$wasCanceled")
+                android.util.Log.w(tag, "loadError id=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} track=${mediaLoadData.trackType} cause=${error.javaClass.simpleName} http=$status canceled=$wasCanceled")
+                if (status == 403) {
+                    val uri = loadEventInfo.uri.toString()
+                    val params = listOf("c", "itag", "sq", "expire", "source", "pot").joinToString(" ") { k ->
+                        "$k=" + (Regex("(?:[?&/])$k[=/]([^/&?#]+)").find(uri)?.groupValues?.get(1)?.take(24) ?: "-")
+                    }
+                    android.util.Log.w(tag, "403 host=${loadEventInfo.uri.host} fmt=${mediaLoadData.trackFormat?.id} h=${mediaLoadData.trackFormat?.height} $params")
+                }
             }
             override fun onDownstreamFormatChanged(eventTime: AnalyticsListener.EventTime,
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
                 val format = mediaLoadData.trackFormat ?: return
                 if (mediaLoadData.trackType == C.TRACK_TYPE_VIDEO || mediaLoadData.trackType == C.TRACK_TYPE_AUDIO) {
-                    android.util.Log.d("FlufPlayback", "track type=${mediaLoadData.trackType} mime=${format.sampleMimeType} height=${format.height} bitrate=${format.bitrate}")
+                    android.util.Log.d(tag, "track type=${mediaLoadData.trackType} mime=${format.sampleMimeType} height=${format.height} bitrate=${format.bitrate}")
                 }
             }
             override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
-                android.util.Log.d("FlufPlayback", "loadDone id=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} track=${mediaLoadData.trackType} bytes=${loadEventInfo.bytesLoaded} elapsedMs=${loadEventInfo.loadDurationMs}")
+                android.util.Log.d(tag, "loadDone id=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} track=${mediaLoadData.trackType} bytes=${loadEventInfo.bytesLoaded} elapsedMs=${loadEventInfo.loadDurationMs}" +
+                    if (mediaLoadData.trackType == C.TRACK_TYPE_VIDEO && player.isCurrentMediaItemLive)
+                        " liveOffset=${player.currentLiveOffset} buffered=${player.totalBufferedDuration} speed=${player.playbackParameters.speed}" else "")
             }
             override fun onLoadStarted(eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
@@ -478,11 +606,17 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     host == "youtube.com" || host.endsWith(".youtube.com") -> "youtube"
                     else -> "other"
                 }
-                android.util.Log.d("FlufPlayback", "loadStart id=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} track=${mediaLoadData.trackType} server=$server")
+                android.util.Log.d(tag, "loadStart id=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} track=${mediaLoadData.trackType} server=$server")
             }
         }
+        val analytics = listener(player, if (dualSecondary == null) "FlufPlayback" else "FlufPlayback-1")
+        val secondaryAnalytics = dualSecondary?.let { listener(it, "FlufPlayback-2") }
         player.addAnalyticsListener(analytics)
-        onDispose { player.removeAnalyticsListener(analytics) }
+        if (secondaryAnalytics != null) dualSecondary.addAnalyticsListener(secondaryAnalytics)
+        onDispose {
+            player.removeAnalyticsListener(analytics)
+            if (secondaryAnalytics != null) dualSecondary.removeAnalyticsListener(secondaryAnalytics)
+        }
     }
     var activePlaybackTracks by remember(player) { mutableStateOf(player.currentTracks) }
     var activePlaybackState by remember(player) { mutableIntStateOf(player.playbackState) }
@@ -520,14 +654,23 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         }
         activity?.backgroundPlaybackEligible = {
             if (PlayerSettings.dualModeEnabled) {
-                val focused = dualController.model.focusedSlot
-                val targetPlayer = if (focused == 2) {
-                    PlaybackSessionHost.currentSecondaryPlayer() ?: player
-                } else player
-                val hasInfo = dualController.model.slotOf(focused).info != null
-                val state = targetPlayer.playbackState
-                !shortsMode && dualWatchOpen && hasInfo && targetPlayer.playWhenReady &&
-                    (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
+                if (PlayerSettings.dualAudioPolicy == "mix") {
+                    val sec = PlaybackSessionHost.currentSecondaryPlayer()
+                    val slot1Playing = dualController.model.slot1.info != null && player.playWhenReady &&
+                        (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
+                    val slot2Playing = dualController.model.slot2.info != null && sec != null && sec.playWhenReady &&
+                        (sec.playbackState == Player.STATE_BUFFERING || sec.playbackState == Player.STATE_READY)
+                    !shortsMode && dualWatchOpen && (slot1Playing || slot2Playing)
+                } else {
+                    val focused = dualController.model.focusedSlot
+                    val targetPlayer = if (focused == 2) {
+                        PlaybackSessionHost.currentSecondaryPlayer() ?: player
+                    } else player
+                    val hasInfo = dualController.model.slotOf(focused).info != null
+                    val state = targetPlayer.playbackState
+                    !shortsMode && dualWatchOpen && hasInfo && targetPlayer.playWhenReady &&
+                        (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
+                }
             } else {
                 val state = player.playbackState
                 selected != null && !shortsMode && player.playWhenReady && (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
@@ -588,12 +731,12 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             activity?.keepScreenOn(false)
         }
     }
+    val latestDualMaxVideoHeight by rememberUpdatedState(maxVideoHeight)
     DisposableEffect(
         player,
         PlayerSettings.dualModeEnabled,
         shortsMode,
         dualController.secondaryAllocated,
-        maxVideoHeight,
     ) {
         if (!PlayerSettings.dualModeEnabled || shortsMode) return@DisposableEffect onDispose {}
         val activity = context as? MainActivity
@@ -605,7 +748,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
-                dualController.handlePlayerError(1, error, context, maxVideoHeight, player)
+                dualController.handlePlayerError(1, error, context, scope, latestDualMaxVideoHeight, player)
             }
         }
         val secondaryListener = object : Player.Listener {
@@ -625,11 +768,21 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
             override fun onPlayerError(error: PlaybackException) {
                 val sec = secondary ?: return
-                dualController.handlePlayerError(2, error, context, maxVideoHeight, sec)
+                dualController.handlePlayerError(2, error, context, scope, latestDualMaxVideoHeight, sec)
             }
         }
         player.addListener(primaryListener)
         secondary?.addListener(secondaryListener)
+        if (dualController.model.slot1.info != null) {
+            player.playerError?.let { existing ->
+                dualController.handlePlayerError(1, existing, context, scope, latestDualMaxVideoHeight, player)
+            }
+        }
+        if (secondary != null && dualController.model.slot2.info != null) {
+            secondary.playerError?.let { existing ->
+                dualController.handlePlayerError(2, existing, context, scope, latestDualMaxVideoHeight, secondary)
+            }
+        }
         onDispose {
             player.removeListener(primaryListener)
             secondary?.removeListener(secondaryListener)
@@ -716,6 +869,40 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
     }
+    fun saveDualSlotPosition(slotId: Int) {
+        if (!PlayerSettings.dualModeEnabled) return
+        val info = dualController.model.slotOf(slotId).info ?: return
+        val slotPlayer = if (slotId == 2) PlaybackSessionHost.currentSecondaryPlayer() ?: return else player
+        WatchHistory.save(
+            watchPrefs,
+            info.url,
+            info.name,
+            info.uploaderName.orEmpty(),
+            info.thumbnails.lastOrNull()?.url.orEmpty(),
+            slotPlayer.currentPosition.coerceAtLeast(0),
+            slotPlayer.duration,
+            short = false,
+            channelUrl = info.uploaderUrl,
+        )
+        watchHistory = WatchHistory.read(watchPrefs)
+    }
+    fun saveShortPositionAsync(info: StreamInfo, position: Long, duration: Long) {
+        scope.launch(Dispatchers.IO) {
+            WatchHistory.save(
+                watchPrefs,
+                info.url,
+                info.name,
+                info.uploaderName.orEmpty(),
+                info.thumbnails.lastOrNull()?.url.orEmpty(),
+                position,
+                duration,
+                short = true,
+                channelUrl = info.uploaderUrl,
+            )
+            val updated = WatchHistory.read(watchPrefs)
+            withContext(Dispatchers.Main) { watchHistory = updated }
+        }
+    }
     fun stopInlinePlayback(clearCandidate: Boolean = true) {
         val wasInlineActive = inlineJob != null || inlineInfo != null
         inlineJob?.cancel()
@@ -730,6 +917,11 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             player.volume = 1f
             player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         }
+    }
+    val inlineAllowedBySettings = when (PlayerSettings.inlinePlaybackMode) {
+        "off" -> false
+        "wifi" -> isOnWifi(context)
+        else -> true
     }
     val inlineEligible = isInlinePlaybackEligible(
         hasSelectedVideo = selected != null,
@@ -746,11 +938,40 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         searchActive = searchState.active,
         searchMode = searchState.mode,
         searchFilter = searchState.filter,
-        hasBrowseChannel = browse.channel != null,
+        hasBrowseChannel = browse.isChannelOpen,
         hasBrowsePlaylist = browse.playlist != null,
         dualModeEnabled = PlayerSettings.dualModeEnabled,
+        showSettings = showSettings,
+        inlinePlaybackAllowed = inlineAllowedBySettings,
     )
     val lifecycleOwner = LocalLifecycleOwner.current
+    if (PlayerSettings.dualModeEnabled && !shortsMode) {
+        val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+        val started = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+        for (slotId in 1..2) {
+            val slotPlayer = if (slotId == 1) player else dualSecondary ?: continue
+            val slot = dualController.model.slotOf(slotId)
+            val visible = started && dualController.model.isVideoVisible(slotId, dualWatchOpen, inPip)
+            if (visible || slot.info == null || slot.loading || slot.recovering || slot.error != null) continue
+            LaunchedEffect(slotPlayer, slot.info.url, started) {
+                // Avoid restarting a decoder for brief layout transitions or a quick trip to the picker.
+                delay(1_500)
+                if (!slotPlayer.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) ||
+                    C.TRACK_TYPE_VIDEO in slotPlayer.trackSelectionParameters.disabledTrackTypes) return@LaunchedEffect
+                PlaybackSessionHost.setVideoTrackDisabled(slotPlayer, true)
+                try {
+                    awaitCancellation()
+                } finally {
+                    // MainActivity restores both tracks onStart after background playback.
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                        (slotPlayer === PlaybackSessionHost.currentOnlinePlayer() ||
+                            slotPlayer === PlaybackSessionHost.currentSecondaryPlayer())) {
+                        PlaybackSessionHost.setVideoTrackDisabled(slotPlayer, false)
+                    }
+                }
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner, inlineEligible) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && selected == null && pendingVideo == null && !shortsMode && inlineInfo != null) {
@@ -780,6 +1001,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         inlineJob = scope.launch {
             try {
                 val resolved = withTimeoutOrNull(20_000) { VideoRepository.resolve(target.url, context) } ?: return@launch
+                if (VideoRepository.upcomingInfo(resolved.url) != null) return@launch
                 if (!inlineEligible || videoKey(inlineCandidate?.url.orEmpty()) != targetKey) return@launch
                 val inlineMaxHeight = maxVideoHeight.coerceAtMost(720)
                 trackState.selectedSubtitle = if (inlineCcEnabled) firstSupportedSubtitle(resolved) else null
@@ -805,6 +1027,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     }
     fun resetPickerNavigation() {
         showHistory = false
+        showSettings = false
         accountPlaylist = null
         searchState.active = false
         searchState.mode = false
@@ -814,17 +1037,26 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         searchState.moreError = null
         searchState.searchSuggestion = null
         searchState.isCorrectedSearch = false
-        browse.closeChannelSearch()
-        browse.channel = null
+        cancelChannelJobs()
+        browse.clearChannel()
         browse.playlist = null
         error = null
         keyboard?.hide()
     }
+    var regularShortsBackup by remember { mutableStateOf<RegularWatchShortsBackup?>(null) }
     fun openItemInDualMode(item: StreamInfoItem, resumeMs: Long = 0L) {
+        regularShortsBackup = null
         val targetSlot = dualController.model.resolveTargetSlot()
         dualController.model.clearPicking()
         dualController.focusSlot(targetSlot, player, PlaybackSessionHost.currentSecondaryPlayer())
-        dualController.resumeUnchangedSlots(player, PlaybackSessionHost.currentSecondaryPlayer(), excludeSlot = targetSlot)
+        dualController.resumeUnchangedSlots(
+            primary = player,
+            secondary = PlaybackSessionHost.currentSecondaryPlayer(),
+            context = context,
+            scope = scope,
+            maxVideoHeight = maxVideoHeight,
+            excludeSlot = targetSlot,
+        )
         dualController.loadIntoSlot(
             slotId = targetSlot,
             item = item,
@@ -840,7 +1072,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     }
     fun prepareShortsForDualMode() {
         if (PlayerSettings.dualModeEnabled && !shortsMode) {
-            if (dualWatchOpen) {
+            if (dualWatchOpen || dualController.model.slot1.info != null) {
                 dualController.saveSlot1BeforeShorts(player)
                 dualWatchOpen = false
             } else {
@@ -848,7 +1080,123 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
     }
-    fun closePlayer() {
+    fun prepareShortsPlayback() {
+        prepareShortsForDualMode()
+        if (!PlayerSettings.dualModeEnabled && !shortsMode && minimized && (selected != null || pendingVideo != null)) {
+            val currentPending = pendingVideo
+            val currentSelected = if (currentPending == null) selected else null
+            regularShortsBackup = RegularWatchShortsBackup(
+                info = currentSelected,
+                pending = currentPending,
+                positionMs = if (currentSelected != null && !currentSelected.isOngoingLive()) player.currentPosition.coerceAtLeast(0L) else 0L,
+                playbackSpeed = player.playbackParameters.speed.takeIf { it > 0f } ?: 1f,
+                queue = queue,
+                queueLoopMode = queueLoopMode,
+                queueShuffled = queueShuffled,
+                queueOriginalOrder = queueOriginalOrder,
+                activePlaylistId = activePlaylistId,
+                activePlaylistTitle = activePlaylistTitle,
+                activePlaylistCount = activePlaylistCount,
+                qualityMode = trackState.qualityMode,
+                quality = trackState.quality,
+                selectedAudio = trackState.selectedAudio,
+                forceDirectPlayback = trackState.forceDirectPlayback,
+                manualAudioOverride = trackState.manualAudioOverride,
+                attemptedAudioFallback = trackState.attemptedAudioFallback,
+                selectedSubtitle = trackState.selectedSubtitle,
+                lastSubtitle = trackState.lastSubtitle,
+                liveDashFallbackVideoKey = trackState.liveDashFallbackVideoKey,
+            )
+        }
+        openJob?.cancel(); openJob = null
+        playlistQueueJob?.cancel(); playlistQueueJob = null
+        pendingVideo = null
+        dragProgress = null
+        if (selected != null && !shortsMode) {
+            PlaybackTracker.stop(player.currentPosition / 1000L)
+            savePosition()
+            player.stop()
+            player.clearMediaItems()
+            selected = null
+            trackState.quality = null
+            trackState.selectedAudio = null
+            trackState.forceDirectPlayback = false
+            trackState.manualAudioOverride = false
+            trackState.attemptedAudioFallback = null
+            trackState.activeManifest = PlaybackManifest.NONE
+            trackState.liveDashFallbackVideoKey = null
+            chaptersOpen = false
+        }
+        activePlaylistId = null
+        activePlaylistTitle = null
+        activePlaylistCount = null
+        resetQueueModes()
+    }
+    var restorePendingBackup: ((PendingVideo) -> Unit)? = null
+    fun restoreRegularWatchAfterShorts(): Boolean {
+        val backup = regularShortsBackup ?: return false
+        regularShortsBackup = null
+        queue = backup.queue
+        queueLoopMode = backup.queueLoopMode
+        queueShuffled = backup.queueShuffled
+        queueOriginalOrder = backup.queueOriginalOrder
+        activePlaylistId = backup.activePlaylistId
+        activePlaylistTitle = backup.activePlaylistTitle
+        activePlaylistCount = backup.activePlaylistCount
+        val info = backup.info
+        if (info != null) {
+            chaptersOpen = false
+            playerLocked = false
+            trackState.qualityMode = backup.qualityMode
+            trackState.manualAudioOverride = backup.manualAudioOverride
+            trackState.attemptedAudioFallback = backup.attemptedAudioFallback
+            trackState.selectedSubtitle = backup.selectedSubtitle
+            trackState.lastSubtitle = backup.lastSubtitle
+            trackState.liveDashFallbackVideoKey = backup.liveDashFallbackVideoKey
+            player.pauseAtEndOfMediaItems = false
+            player.volume = 1f
+            player.setAudioAttributes(AudioAttributes.DEFAULT, true)
+            player.setPlaybackSpeed(backup.playbackSpeed)
+            if (VideoRepository.upcomingInfo(info.url) != null) {
+                player.stop()
+                player.clearMediaItems()
+                trackState.quality = null
+                trackState.selectedAudio = null
+                trackState.forceDirectPlayback = false
+                trackState.activeManifest = PlaybackManifest.NONE
+            } else {
+                configurePreferredAudio(player, info, PlayerSettings.audioPreference)
+                val targetPos = if (info.isOngoingLive()) 0L else backup.positionMs
+                runCatching {
+                    trackState.playQuality(
+                        player,
+                        context,
+                        maxVideoHeight,
+                        info,
+                        backup.quality,
+                        backup.selectedAudio,
+                        targetPos,
+                        play = false,
+                        forceDirect = backup.forceDirectPlayback,
+                    )
+                    trackState.selectedAudio = backup.selectedAudio
+                }
+            }
+            selected = info
+            minimized = true
+            miniState.show()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { minimizeAnim.snapTo(1f) }
+            return true
+        }
+        val pending = backup.pending ?: return false
+        minimized = true
+        miniState.show()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { minimizeAnim.snapTo(1f) }
+        restorePendingBackup?.invoke(pending)
+        return true
+    }
+    fun closePlayer(restoreShortsBackup: Boolean = true) {
+        val wasShortsMode = shortsMode
         openJob?.cancel(); openJob = null; playlistQueueJob?.cancel(); playlistQueueJob = null; pendingVideo = null; dragProgress = null
         PlaybackSessionHost.keepForegroundDuringTransition = false
         if (PlaybackSessionHost.activeTarget?.tag == "online") {
@@ -861,6 +1209,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         activePlaylistId = null
         activePlaylistTitle = null
         activePlaylistCount = null
+        resetQueueModes()
         player.stop()
         player.clearMediaItems()
         selected = null
@@ -873,6 +1222,11 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         trackState.activeManifest = PlaybackManifest.NONE
         trackState.liveDashFallbackVideoKey = null
         chaptersOpen = false
+        val restoredRegular = wasShortsMode && restoreShortsBackup && !PlayerSettings.dualModeEnabled && restoreRegularWatchAfterShorts()
+        if (!restoredRegular) {
+            if (!wasShortsMode || !restoreShortsBackup) regularShortsBackup = null
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { minimizeAnim.snapTo(0f) }
+        }
         if (PlayerSettings.dualModeEnabled && dualController.hasSavedSlot1ForShorts()) {
             dualController.restoreSlot1AfterShorts(context, scope, maxVideoHeight, player)
             dualWatchOpen = true
@@ -883,25 +1237,37 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             fullscreen -> setFullscreen(false)
             shortsMode && !minimized -> { closePlayer(); if (shorts.tabQueue && mainTab == "shorts") mainTab = "home" }
             searchState.active -> { searchState.active = false; keyboard?.hide() }
+            showSettings -> showSettings = false
             showHistory -> showHistory = false
-            selected != null && !minimized -> minimized = true
+            selected != null && !minimized -> settleMinimize(true)
             accountPlaylist != null -> accountPlaylist = null
             browse.playlist != null -> browse.playlist = null
             browse.channel != null && (browse.channelSearchActive || browse.channelSearchSubmitted.isNotBlank()) -> {
                 browse.closeChannelSearch()
             }
-            browse.channel != null -> { browse.closeChannelSearch(); browse.channel = null; if (mainTab == "shorts" && shorts.tabQueue && queue.isNotEmpty()) shortsMode = true }
+            browse.isChannelOpen -> {
+                cancelChannelJobs()
+                loading = false
+                browse.clearChannel()
+                if (mainTab == "shorts" && shorts.tabQueue && queue.isNotEmpty()) shortsMode = true
+            }
             searchState.mode -> { searchState.mode = false; searchState.setQueryText("") }
             PlayerSettings.dualModeEnabled && dualController.model.pickingSlot != null -> {
                 dualController.model.clearPicking()
                 dualWatchOpen = true
-                dualController.resumeUnchangedSlots(player, PlaybackSessionHost.currentSecondaryPlayer())
+                dualController.resumeUnchangedSlots(
+                    primary = player,
+                    secondary = PlaybackSessionHost.currentSecondaryPlayer(),
+                    context = context,
+                    scope = scope,
+                    maxVideoHeight = maxVideoHeight,
+                )
             }
             mainTab != "home" -> mainTab = "home"
         }
         error = null
     }
-    BackHandler(shortsMode || showHistory || fullscreen || searchState.active || (PlayerSettings.dualModeEnabled && dualController.model.pickingSlot != null) || (selected != null && !minimized) || accountPlaylist != null || browse.playlist != null || browse.channel != null || searchState.mode || mainTab != "home") { back() }
+    BackHandler(shortsMode || showSettings || showHistory || fullscreen || searchState.active || (PlayerSettings.dualModeEnabled && dualController.model.pickingSlot != null) || (selected != null && !minimized) || accountPlaylist != null || browse.playlist != null || browse.isChannelOpen || searchState.mode || mainTab != "home") { back() }
     LaunchedEffect(YouTubeAuth.sessionRevision, YouTubeAuth.isLoggedIn) {
         val loggedIn = YouTubeAuth.isLoggedIn
         if (feedState.homeSessionRevision != YouTubeAuth.sessionRevision || (feedState.lastAccountState && !loggedIn)) {
@@ -923,53 +1289,167 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         }
         feedState.homeSessionRevision = YouTubeAuth.sessionRevision
         feedState.lastAccountState = loggedIn
-        if (shouldLoadHomeOnStart(feedState.homeEntries)) {
-            feedState.loadHome(false, scope, topics, homeCachePrefs, relatedCachePrefs, watchHistory, searchHistory, hidden, loading, { home }, { home = it }, { loading = it }, { error = it })
+        if (shouldLoadHomeOnStart(feedState.homeEntries, homeRefreshedSinceLaunch)) {
+            homeRefreshedSinceLaunch = true
+            // Dengan cache tampil, refresh berjalan di latar (feedLoading) agar ketukan channel/cari tidak terblokir.
+            val silent = feedState.homeEntries.isNotEmpty()
+            feedState.loadHome(false, scope, topics, homeCachePrefs, relatedCachePrefs, watchHistory, searchHistory, hidden, loading, { home }, { home = it }, { if (silent) feedState.feedLoading = it else loading = it }, { error = it })
         }
         if (loggedIn && mainTab == "subscriptions") subs.load()
     }
-    fun openChannel(url: String) {
-        if (loading || url.isBlank()) return
-        loading = true; error = null
-        scope.launch {
-            try {
-                val page = VideoRepository.channel(url)
-                val liveTab = page.info.tabs.firstOrNull { ChannelTabs.LIVESTREAMS in it.contentFilters }
-                val liveDeferred = if (liveTab != null) async {
-                    runCatching {
-                        VideoRepository.channelTabPage(page, ChannelTabs.LIVESTREAMS).items.filterIsInstance<StreamInfoItem>().firstOrNull { it.isOngoingLive() }
-                    }.getOrNull()
-                } else null
-                val hasHomeShelves = page.uiData?.homeShelves?.isNotEmpty() == true
-                val firstDeferred = if (!hasHomeShelves) async { VideoRepository.channelTabPage(page, ChannelTabs.VIDEOS) } else null
+    fun findChannelPreview(url: String): PendingChannel {
+        val target = url.trim().trimEnd('/')
+        var name: String? = null
+        var avatar: String? = VideoRepository.cachedAvatar(url)
+        fun matchUrl(candidate: String?): Boolean =
+            !candidate.isNullOrBlank() && candidate.trim().trimEnd('/').equals(target, ignoreCase = true)
 
-                val ongoingLive = liveDeferred?.await()
-                val first = firstDeferred?.await()
-                browse.error = null; showHistory = false
-                // Seperti YouTube: membuka channel tidak mematikan pemutaran. Dari layar tonton videonya
-                // berubah menjadi mini player, dan mini player yang sudah melayang tetap berjalan di atas
-                // halaman channel.
-                if (selected != null && !shortsMode) {
-                    savePosition()
-                    if (fullscreen) setFullscreen(false)
-                    minimized = true
-                } else {
-                    savePosition(); player.stop(); shortsMode = false; selected = null; trackState.quality = null; trackState.selectedAudio = null
+        selected?.takeIf { matchUrl(it.uploaderUrl) }?.let { s ->
+            if (name.isNullOrBlank()) name = s.uploaderName?.takeIf { it.isNotBlank() }
+            if (avatar.isNullOrBlank()) avatar = s.uploaderAvatars.lastOrNull()?.url?.takeIf { it.isNotBlank() }
+        }
+        subs.channels.firstOrNull { matchUrl(it.url) }?.let { ch ->
+            if (name.isNullOrBlank()) name = ch.name.takeIf { it.isNotBlank() }
+            if (avatar.isNullOrBlank()) avatar = ch.avatarUrl?.takeIf { it.isNotBlank() }
+        }
+        if (name.isNullOrBlank() || avatar.isNullOrBlank()) {
+            fun scanStreams(items: Iterable<InfoItem>) {
+                for (entry in items) {
+                    val s = entry as? StreamInfoItem ?: continue
+                    if (!matchUrl(s.uploaderUrl)) continue
+                    if (name.isNullOrBlank()) name = s.uploaderName?.takeIf { it.isNotBlank() }
+                    if (avatar.isNullOrBlank()) avatar = s.uploaderAvatars.lastOrNull()?.url?.takeIf { it.isNotBlank() }
+                    if (!name.isNullOrBlank() && !avatar.isNullOrBlank()) return
                 }
+            }
+            scanStreams(home)
+            if (name.isNullOrBlank() || avatar.isNullOrBlank()) scanStreams(feedState.categoryItems)
+            if (name.isNullOrBlank() || avatar.isNullOrBlank()) scanStreams(searchState.results)
+            if (name.isNullOrBlank() || avatar.isNullOrBlank()) {
+                scanStreams(subs.entries.mapNotNull { (it as? SubsEntry.Video)?.item })
+            }
+            if (name.isNullOrBlank() || avatar.isNullOrBlank()) scanStreams(browse.channelItems)
+        }
+        return PendingChannel(url = url, name = name, avatarUrl = avatar)
+    }
+    fun openChannel(url: String, initialTab: String? = null) {
+        if (url.isBlank()) return
+        cancelChannelJobs()
+        browse.error = null
+        error = null
+        showHistory = false
+        // Seperti YouTube: membuka channel tidak mematikan pemutaran. Dari layar tonton videonya
+        // berubah menjadi mini player, dan mini player yang sudah melayang tetap berjalan di atas
+        // halaman channel.
+        if (selected != null && !shortsMode) {
+            savePosition()
+            if (fullscreen) setFullscreen(false)
+            minimized = true
+        } else if (shortsMode || selected != null) {
+            val wasShorts = shortsMode
+            savePosition(); player.stop(); player.clearMediaItems(); shortsMode = false; selected = null; trackState.quality = null; trackState.selectedAudio = null
+            if (wasShorts && !shorts.tabQueue && !PlayerSettings.dualModeEnabled) {
+                restoreRegularWatchAfterShorts()
+            }
+        }
+        if (!browse.isChannelOpen && browse.playlist == null && !searchState.mode) {
+            feedScrollBeforeChannel = gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }
+
+        fun applyLoadedChannel(loaded: ChannelLoadResult, isInitial: Boolean) {
+            val page = loaded.page
+            val ongoingLive = loaded.ongoingLive
+            if (isInitial) {
                 browse.openChannelPage(page)
-                if (first != null) {
-                    val items = if (ongoingLive != null && first.items.none { (it as? StreamInfoItem)?.url == ongoingLive.url }) {
-                        listOf(ongoingLive) + first.items
+                if (page.uiData?.homeShelves.isNullOrEmpty()) {
+                    val items = if (ongoingLive != null && page.videos.none { it.url == ongoingLive.url }) {
+                        listOf(ongoingLive) + page.videos
                     } else {
-                        first.items
+                        page.videos
                     }
                     browse.channelItems = items
-                    browse.next = first.next
+                    browse.next = loaded.videosNext
                 } else if (ongoingLive != null && browse.channelItems.none { (it as? StreamInfoItem)?.url == ongoingLive.url }) {
                     browse.channelItems = listOf(ongoingLive) + browse.channelItems
                 }
-            } catch (e: Exception) { error = "Cannot open channel: ${e.message ?: "try again"}" }
-            finally { loading = false }
+            } else {
+                if (browse.channel?.info?.id != page.info.id) return
+                browse.updateChannelPage(page)
+                if (ongoingLive != null &&
+                    browse.channelTab == ChannelTabs.VIDEOS &&
+                    browse.channelItems.none { (it as? StreamInfoItem)?.url == ongoingLive.url }
+                ) {
+                    browse.channelItems = listOf(ongoingLive) + browse.channelItems
+                }
+            }
+        }
+
+        fun startEnrichment(initial: ChannelLoadResult, openMembershipAfter: Boolean) {
+            if (initial.enriched) {
+                if (openMembershipAfter && initial.page.hasMembership && browse.channelTab != VideoRepository.TAB_MEMBERSHIP) {
+                    browse.loadChannelTab(VideoRepository.TAB_MEMBERSHIP, scope, false, { loading = it }, { error = it })
+                }
+                return
+            }
+            channelEnrichJob = scope.launch {
+                val enriched = runCatching { VideoRepository.enrichChannel(url, initial) }.getOrNull() ?: return@launch
+                applyLoadedChannel(enriched, isInitial = false)
+                if (openMembershipAfter &&
+                    browse.channel?.info?.id == enriched.page.info.id &&
+                    enriched.page.hasMembership &&
+                    browse.channelTab != VideoRepository.TAB_MEMBERSHIP
+                ) {
+                    browse.loadChannelTab(VideoRepository.TAB_MEMBERSHIP, scope, false, { loading = it }, { error = it })
+                }
+            }
+        }
+
+        val cached = VideoRepository.cachedChannel(url)
+        if (cached != null) {
+            loading = false
+            applyLoadedChannel(cached, isInitial = true)
+            scope.launch {
+                browseEnter.snapTo(0f)
+                runCatching { gridState.scrollToItem(0) }
+                browseEnter.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+            }
+            if (initialTab == VideoRepository.TAB_MEMBERSHIP && cached.page.hasMembership) {
+                browse.loadChannelTab(VideoRepository.TAB_MEMBERSHIP, scope, false, { loading = it }, { error = it })
+            }
+            startEnrichment(cached, openMembershipAfter = initialTab == VideoRepository.TAB_MEMBERSHIP && !cached.page.hasMembership)
+            return
+        }
+
+        // Langsung masuk ke layar channel dengan skeleton header & grid tanpa menunggu network.
+        browse.startChannelLoading(findChannelPreview(url))
+        loading = true
+        scope.launch {
+            browseEnter.snapTo(0f)
+            runCatching { gridState.scrollToItem(0) }
+            browseEnter.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
+        channelLoadJob = scope.launch {
+            var delegatedTabLoad = false
+            try {
+                val loaded = VideoRepository.channelFast(url)
+                if (browse.pendingChannel?.url != url) return@launch
+                applyLoadedChannel(loaded, isInitial = true)
+                if (initialTab == VideoRepository.TAB_MEMBERSHIP && loaded.page.hasMembership) {
+                    delegatedTabLoad = true
+                    loading = false
+                    browse.loadChannelTab(VideoRepository.TAB_MEMBERSHIP, scope, false, { loading = it }, { error = it })
+                }
+                startEnrichment(loaded, openMembershipAfter = initialTab == VideoRepository.TAB_MEMBERSHIP && !loaded.page.hasMembership)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (browse.pendingChannel?.url == url) {
+                    browse.clearChannel()
+                    error = "Cannot open channel: ${e.message ?: "try again"}"
+                }
+            } finally {
+                if (!delegatedTabLoad) loading = false
+            }
         }
     }
     fun search(text: String = searchState.query, filter: String = "all") {
@@ -1006,7 +1486,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         searchHistory.add(term)
         searchState.generation++; searchState.moreLoading = false
         val searchGen = searchState.generation
-        loading = true; error = null; searchState.mode = true; browse.closeChannelSearch(); browse.channel = null; browse.playlist = null
+        loading = true; error = null; searchState.mode = true; cancelChannelJobs(); browse.clearChannel(); browse.playlist = null
         searchState.results = emptyList(); searchState.page = null; searchState.moreError = null
         searchState.searchSuggestion = null; searchState.isCorrectedSearch = false
         scope.launch {
@@ -1064,8 +1544,24 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     fun setMaxVideoHeightPreference(height: Int) {
         maxVideoHeight = height
         watchPrefs.edit().putInt("max_video_height", height).apply()
+        if (isOnWifi(context)) PlayerSettings.updateWifiMaxVideoHeight(height)
+        else PlayerSettings.updateMobileMaxVideoHeight(height)
         if (trackState.quality == null && trackState.qualityMode == "auto") {
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE, height).build()
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearViewportSizeConstraints()
+                .setMaxVideoSize(Int.MAX_VALUE, height)
+                .build()
+        }
+    }
+    fun syncMaxVideoHeightFromSettings() {
+        val target = PlayerSettings.effectiveMaxVideoHeight(context)
+        maxVideoHeight = target
+        watchPrefs.edit().putInt("max_video_height", target).apply()
+        if (trackState.quality == null && trackState.qualityMode == "auto") {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearViewportSizeConstraints()
+                .setMaxVideoSize(Int.MAX_VALUE, target)
+                .build()
         }
     }
     /** Pasang [info] ke pemutar: pilih kualitas dan audio awal, lalu mulai memutar. Dipakai video biasa. */
@@ -1077,6 +1573,15 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         trackState.qualityMode = "auto"
         player.pauseAtEndOfMediaItems = false
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+        if (VideoRepository.upcomingInfo(info.url) != null) {
+            player.stop()
+            player.clearMediaItems()
+            trackState.quality = null
+            trackState.selectedAudio = null
+            selected = info
+            minimized = startMinimized
+            return
+        }
         val (initial, audio) = pickStreams(info, maxVideoHeight)
         trackState.manualAudioOverride = false
         trackState.attemptedAudioFallback = null
@@ -1090,8 +1595,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         minimized = startMinimized
     }
     /**
-     * Putar sebuah Short dari awal. Bila Short ini sudah masuk daftar putar pemutar sebagai item berikutnya
-     * ([preloadNext]), cukup pindah ke item itu: datanya sudah di-buffer sehingga frame pertama muncul seketika.
+     * Putar sebuah Short dari awal. Bila Short ini sudah disiapkan secara paralel oleh [ShortsPreloader],
+     * langsung pakai [PreloadMediaSource] tersebut (sudah di-buffer di RAM + disk cache) agar mulai instan;
+     * bila tidak, buat [shortSource] yang tetap membaca dari [ShortsMediaCache] bila pernah terunduh.
      */
     fun startShort(info: StreamInfo) {
         val key = videoKey(info.url)
@@ -1100,22 +1606,20 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         trackState.manualAudioOverride = false
         trackState.attemptedAudioFallback = null
         configurePreferredAudio(player, info, PlayerSettings.audioPreference)
-        val loaded = if (player.playbackState == Player.STATE_IDLE) null else (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == key }
         trackState.selectedSubtitle = null; trackState.lastSubtitle = null; playerLocked = false; trackState.qualityMode = "auto"
         trackState.attachedSubtitle = null; trackState.attachedSubtitleVideo = null
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .setMaxVideoSize(Int.MAX_VALUE, if (stream == null) maxVideoHeight else Int.MAX_VALUE)
+            .build()
         player.pauseAtEndOfMediaItems = true
-        if (loaded != null) {
-            player.seekTo(loaded, 0L)
-            if (loaded > 0) player.removeMediaItems(0, loaded)
-            player.playWhenReady = true
-        } else {
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                .setMaxVideoSize(Int.MAX_VALUE, if (stream == null) maxVideoHeight else Int.MAX_VALUE).build()
-            player.setMediaSource(shortSource(context, info, stream, audio))
-            player.prepare()
-            player.playWhenReady = true
-        }
+        val preloaded = shortsPreloader.take(key)
+        val source: MediaSource = preloaded ?: shortSource(context, info, stream, audio)
+        player.setMediaSource(source, 0L)
+        player.prepare()
+        player.playWhenReady = true
+        shortsPreloader.onActiveSourceChanged(preloaded)
         trackState.quality = stream; trackState.selectedAudio = audio; selected = info; minimized = false
     }
     // Some adaptive manifests omit a dub that the extractor returned as a direct stream.
@@ -1189,15 +1693,23 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         if (lastRecovered == key) { shortsResolver.fail(info.url, "Playback failed"); return }
         lastRecovered = key
         shortsResolver.evict(info.url)
+        shortsPreloader.evict(key)
         player.stop(); player.clearMediaItems()
+        shortsPreloader.onActiveSourceChanged(null)
         scope.launch {
-            try { startShort(shortsResolver.await(info.url)) }
+            try {
+                val fresh = shortsResolver.await(info.url)
+                if (shortsMode && queue.getOrNull(shorts.index)?.let { videoKey(it.url) } == key) {
+                    startShort(fresh)
+                }
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { shortsResolver.fail(info.url, e.message ?: "failed to load") }
         }
     }
     // The watch page opens on the tap with the card's thumbnail and title (YouTube does the same); the stream loads behind it.
     fun openUrl(url: String, preview: PendingVideo = PendingVideo(url), resumeLocal: Boolean = true, keepMinimized: Boolean = false) {
+        regularShortsBackup = null
         OfflinePlaybackBridge.close()
         if (PlayerSettings.dualModeEnabled && !shortsMode && !url.contains("/shorts/")) {
             val dualItem = StreamInfoItem(
@@ -1273,9 +1785,10 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 PlaybackSessionHost.keepForegroundDuringTransition = false
                 pendingVideo = null
                 if (!info.isOngoingLive()) {
-                    val index = queue.indexOfFirst { videoKey(it.url) == videoKey(info.url) }
-                    val nextUrl = (if (index >= 0) queue.getOrNull(index + 1) else null)?.url
-                        ?: info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url }?.url
+                    val nextUrl = nextQueueItemForAdvance(queue, videoKey(info.url), queueLoopMode) { videoKey(it.url) }?.url
+                        ?: if (queue.none { videoKey(it.url) == videoKey(info.url) }) {
+                            info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url }?.url
+                        } else null
                     nextUrl?.let { VideoRepository.prefetch(it, context) }
                 }
                 scope.launch {
@@ -1306,6 +1819,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
     }
+    restorePendingBackup = { pending ->
+        openUrl(pending.url, pending, resumeLocal = pending.resumeLocal, keepMinimized = true)
+    }
     fun queuedItem(video: WatchedVideo): StreamInfoItem = StreamInfoItem(
         org.schabi.newpipe.extractor.ServiceList.YouTube.serviceId, video.url, video.title,
         org.schabi.newpipe.extractor.stream.StreamType.VIDEO_STREAM
@@ -1332,6 +1848,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         }
         showHistory = false
         shortsMode = false
+        resetQueueModes()
         activePlaylistId = pid
         activePlaylistTitle = fallbackTitle?.takeIf { it.isNotBlank() } ?: "Playlist"
         activePlaylistCount = null
@@ -1377,8 +1894,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     fun openHistoryEntry(entry: WatchedVideo) {
         showHistory = false
         if (entry.isShort) {
-            prepareShortsForDualMode()
-            if (pendingVideo != null) closePlayer()
+            prepareShortsPlayback()
             val id = videoKey(entry.url)
             val item = StreamInfoItem(org.schabi.newpipe.extractor.ServiceList.YouTube.serviceId, "https://www.youtube.com/shorts/$id", entry.title, org.schabi.newpipe.extractor.stream.StreamType.VIDEO_STREAM).apply {
                 isShortFormContent = true
@@ -1398,6 +1914,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         } else {
             playlistQueueJob?.cancel()
             activePlaylistId = null; activePlaylistTitle = null; activePlaylistCount = null
+            resetQueueModes()
             shortsMode = false; queue = emptyList(); openUrl(entry.url, PendingVideo(entry.url, entry.title, entry.uploader, entry.thumbnail.ifBlank { null }))
         }
     }
@@ -1415,6 +1932,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         } else {
             playlistQueueJob?.cancel()
             activePlaylistId = null; activePlaylistTitle = null; activePlaylistCount = null
+            resetQueueModes()
             showHistory = false; shortsMode = false; queue = emptyList()
             openUrl(entry.url, PendingVideo(entry.url, entry.title, entry.uploader, entry.thumbnail.ifBlank { null }, resumePositionMs = entry.position.takeIf { it > 0L }), resumeLocal = true)
         }
@@ -1439,26 +1957,84 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         activePlaylistId = pid
         activePlaylistTitle = resolvedTitle
         activePlaylistCount = resolvedCount
+        resetQueueModes()
         showHistory = false; shortsMode = false; queue = entries.map(::queuedItem)
         openUrl(video.url, PendingVideo(video.url, video.title, video.uploader, video.thumbnail.ifBlank { null }), resumeLocal = false)
     }
-    val historyActions = HistoryActions(
-        queue = { video, playNext ->
-            val current = selected
-            if (current == null && !shortsMode) {
-                showHistory = false
-                queue = listOf(queuedItem(video))
-                openUrl(video.url, PendingVideo(video.url, video.title, video.uploader, video.thumbnail.ifBlank { null }))
-            } else if (current == null || shortsMode) {
-                android.widget.Toast.makeText(context, "Queue is available while watching a video", android.widget.Toast.LENGTH_SHORT).show()
-            } else if (videoKey(video.url) == videoKey(current.url)) {
-                android.widget.Toast.makeText(context, "This video is already playing", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                val currentItem = queuedItem(WatchedVideo(current.url, current.name.orEmpty(), current.uploaderName.orEmpty(), current.thumbnails.lastOrNull()?.url.orEmpty(), 0L))
-                queue = enqueueHistoryVideo(videoKey(current.url), queue, currentItem, queuedItem(video), playNext) { videoKey(it.url) }
-                android.widget.Toast.makeText(context, if (playNext) "Added to play next" else "Added to queue", android.widget.Toast.LENGTH_SHORT).show()
+    fun enqueueStream(item: StreamInfoItem, playNext: Boolean) {
+        if (PlayerSettings.dualModeEnabled) {
+            android.widget.Toast.makeText(context, "Queue isn't available in Dual mode", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (shortsMode) {
+            android.widget.Toast.makeText(context, "Queue is available while watching regular videos", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val current = selected
+        val pending = pendingVideo
+        when {
+            current == null && pending == null -> {
+                stopInlinePlayback()
+                shortsMode = false
+                playlistQueueJob?.cancel(); playlistQueueJob = null
+                activePlaylistId = null; activePlaylistTitle = null; activePlaylistCount = null
+                resetQueueModes()
+                queue = listOf(item)
+                minimized = true
+                miniState.show()
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { minimizeAnim.snapTo(1f) }
+                openUrl(
+                    item.url,
+                    PendingVideo(
+                        item.url,
+                        item.name.orEmpty(),
+                        item.uploaderName.orEmpty(),
+                        item.thumbnails.maxByOrNull { it.width }?.url,
+                        item.uploaderAvatars.lastOrNull()?.url
+                    ),
+                    keepMinimized = true
+                )
+                android.widget.Toast.makeText(context, "Added to queue", android.widget.Toast.LENGTH_SHORT).show()
             }
-        },
+            current == null && pending != null -> {
+                val pendingKey = videoKey(pending.url)
+                if (videoKey(item.url) == pendingKey) {
+                    android.widget.Toast.makeText(context, "This video is already playing", android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val currentItem = queuedItem(WatchedVideo(pending.url, pending.title, pending.uploader, pending.thumbnail.orEmpty(), 0L))
+                queue = enqueueHistoryVideo(pendingKey, queue, currentItem, item, playNext) { videoKey(it.url) }
+                queueOriginalOrder = queueOriginalOrder?.let { orig ->
+                    enqueueHistoryVideo(pendingKey, orig, currentItem, item, playNext) { videoKey(it.url) }
+                }
+                android.widget.Toast.makeText(context, if (playNext) "Playing next in queue" else "Added to queue", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            current != null -> {
+                val currentKey = videoKey(current.url)
+                if (videoKey(item.url) == currentKey) {
+                    android.widget.Toast.makeText(context, "This video is already playing", android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val currentItem = queuedItem(
+                    WatchedVideo(
+                        current.url,
+                        current.name.orEmpty(),
+                        current.uploaderName.orEmpty(),
+                        current.thumbnails.lastOrNull()?.url.orEmpty(),
+                        0L,
+                        duration = current.duration.coerceAtLeast(0L) * 1000L
+                    )
+                )
+                queue = enqueueHistoryVideo(currentKey, queue, currentItem, item, playNext) { videoKey(it.url) }
+                queueOriginalOrder = queueOriginalOrder?.let { orig ->
+                    enqueueHistoryVideo(currentKey, orig, currentItem, item, playNext) { videoKey(it.url) }
+                }
+                android.widget.Toast.makeText(context, if (playNext) "Playing next in queue" else "Added to queue", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val historyActions = HistoryActions(
+        queue = { video, playNext -> enqueueStream(queuedItem(video), playNext) },
         watchLater = { video ->
             if (!YouTubeAuth.isLoggedIn) showLoginDialog = true
             else {
@@ -1543,11 +2119,21 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                         val pl = VideoRepository.playlist(playlistItem.url)
                         val streams = pl.relatedItems.filterIsInstance<StreamInfoItem>()
                         if (streams.isNotEmpty()) {
-                            val currentIdx = queue.indexOfFirst { videoKey(it.url) == videoKey(current.url) }.coerceAtLeast(0)
-                            val updated = queue.toMutableList()
+                            val currentKey = videoKey(current.url)
+                            val seeded = if (queue.any { videoKey(it.url) == currentKey }) queue else {
+                                val currentItem = queuedItem(WatchedVideo(current.url, current.name.orEmpty(), current.uploaderName.orEmpty(), current.thumbnails.lastOrNull()?.url.orEmpty(), 0L, duration = current.duration.coerceAtLeast(0L) * 1000L))
+                                listOf(currentItem)
+                            }
+                            val currentIdx = seeded.indexOfFirst { videoKey(it.url) == currentKey }.coerceAtLeast(0)
+                            val updated = seeded.toMutableList()
                             val insertAt = (currentIdx + 1).coerceAtMost(updated.size)
                             updated.addAll(insertAt, streams)
                             queue = updated.distinctBy { videoKey(it.url) }
+                            queueOriginalOrder = queueOriginalOrder?.let { orig ->
+                                val origBase = if (orig.any { videoKey(it.url) == currentKey }) orig else listOf(seeded.first())
+                                val origIdx = origBase.indexOfFirst { videoKey(it.url) == currentKey }.coerceAtLeast(0)
+                                origBase.toMutableList().apply { addAll((origIdx + 1).coerceAtMost(size), streams) }.distinctBy { videoKey(it.url) }
+                            }
                             android.widget.Toast.makeText(context, "Added ${streams.size} videos to play next", android.widget.Toast.LENGTH_SHORT).show()
                         } else {
                             android.widget.Toast.makeText(context, "Playlist is empty", android.widget.Toast.LENGTH_SHORT).show()
@@ -1604,10 +2190,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             else if (short) (if (browse.channel != null) browse.channelItems else searchState.results).filterIsInstance<StreamInfoItem>().filter { it.isShortFormContent || (browse.channel != null && browse.channelTab == ChannelTabs.SHORTS) }
             else emptyList()
         if (short) {
-            prepareShortsForDualMode()
-            if (pendingVideo != null) closePlayer()
-            playlistQueueJob?.cancel()
-            activePlaylistId = null; activePlaylistTitle = null; activePlaylistCount = null
+            prepareShortsPlayback()
             // Shorts tidak lewat openUrl: pager menampilkan poster seketika, lalu ShortsResolver memuat dan memutar halaman yang aktif.
             val index = list.indexOfFirst { videoKey(it.url) == videoKey(item.url) }
             queue = if (index >= 0) list else listOf(item)
@@ -1620,6 +2203,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             minimized = false
             shortsMode = true
         } else {
+            regularShortsBackup = null
             playlistQueueJob?.cancel()
             val currentPlaylist = browse.playlist
             if (currentPlaylist != null) {
@@ -1629,6 +2213,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             } else {
                 activePlaylistId = null; activePlaylistTitle = null; activePlaylistCount = null
             }
+            resetQueueModes()
             queue = list
             shortsMode = false
             val activeInline = inlineInfo
@@ -1691,8 +2276,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
         if (items.isEmpty()) return
-        prepareShortsForDualMode()
-        if (pendingVideo != null) closePlayer()
+        prepareShortsPlayback()
         val seedSeq = cards.getOrNull(index)?.sequenceParams?.takeIf { it.isNotBlank() }
             ?: cards.firstOrNull { it.sequenceParams.isNotBlank() }?.sequenceParams
         queue = items
@@ -1754,34 +2338,72 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     LaunchedEffect(Unit) {
         delay(4000)
         if (mainTab == "shorts") return@LaunchedEffect
-        ShortsFeed.warm()?.items?.firstOrNull()?.let { shortsResolver.prefetch(it.url) }
+        ShortsFeed.warm()?.items?.take(2)?.forEach { shortsResolver.prefetch(it.url) }
     }
-    // Memutar halaman yang sedang aktif di pager. Resolve diambil dari cache bila sudah di-prefetch, jadi geser tidak menunggu jaringan.
+    // Memutar halaman yang sedang aktif di pager. Audio lama dihentikan seketika saat halaman bergeser;
+    // bila Short sudah siap di preloader, mulai hampir instan; selain itu debounce singkat untuk scroll cepat.
     LaunchedEffect(shortsMode, shorts.index, shorts.generation, shorts.retry, queue.firstOrNull()?.url) {
         if (!shortsMode) return@LaunchedEffect
         val item = queue.getOrNull(shorts.index) ?: return@LaunchedEffect
-        if (selected?.let { videoKey(it.url) } == videoKey(item.url)) { player.playWhenReady = true; return@LaunchedEffect }
-        if (shortsResolver.info(item.url) == null) player.pause()
+        val targetKey = videoKey(item.url)
+        if (selected?.let { videoKey(it.url) } == targetKey && player.currentMediaItem?.mediaId == targetKey) {
+            player.playWhenReady = true
+            return@LaunchedEffect
+        }
+        player.pause()
+        val cached = shortsResolver.info(item.url)
+        val preloadedReady = cached != null && shortsPreloader.isReady(targetKey)
+        delay(when {
+            preloadedReady -> 20L
+            cached != null -> 60L
+            else -> 110L
+        })
+        if (!shortsMode || queue.getOrNull(shorts.index)?.let { videoKey(it.url) } != targetKey) return@LaunchedEffect
         try {
-            val info = shortsResolver.await(item.url)
-            if (shortsMode && queue.getOrNull(shorts.index)?.let { videoKey(it.url) } == videoKey(item.url)) {
-                savePosition()
+            val info = cached ?: shortsResolver.await(item.url)
+            if (shortsMode && queue.getOrNull(shorts.index)?.let { videoKey(it.url) } == targetKey) {
+                val previous = selected
+                val prevPos = player.currentPosition.coerceAtLeast(0L)
+                val prevDur = player.duration
                 startShort(info)
+                if (previous != null && videoKey(previous.url) != targetKey) {
+                    saveShortPositionAsync(previous, prevPos, prevDur)
+                }
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { shortsResolver.fail(item.url, e.message ?: "failed to load") }
     }
-    // Setelah Short berikutnya selesai di-resolve, masukkan ke daftar putar supaya ikut di-buffer.
-    val nextShortInfo = if (shortsMode) queue.getOrNull(shorts.index + 1)?.let { shortsResolver.info(it.url) } else null
-    LaunchedEffect(shortsMode, selected?.url, nextShortInfo) {
-        val next = nextShortInfo ?: return@LaunchedEffect
-        val current = selected ?: return@LaunchedEffect
-        if (shortsMode && queue.getOrNull(shorts.index)?.let { videoKey(it.url) } == videoKey(current.url)) preloadNext(player, context, current, next, maxVideoHeight)
+    // Preload paralel (+1 saja, target 3 detik) ke RAM + disk cache begitu StreamInfo selesai di-resolve,
+    // tanpa menunggu Short sekarang selesai di-buffer oleh ExoPlayer.
+    val nextShort1 = if (shortsMode) queue.getOrNull(shorts.index + 1)?.let { shortsResolver.info(it.url) } else null
+    LaunchedEffect(shortsMode, shorts.index, nextShort1?.url, maxVideoHeight) {
+        if (!shortsMode) {
+            shortsPreloader.clear()
+            return@LaunchedEffect
+        }
+        if (nextShort1 == null) {
+            shortsPreloader.retain(emptySet())
+            return@LaunchedEffect
+        }
+        shortsPreloader.retain(setOf(videoKey(nextShort1.url)))
+        shortsPreloader.preload(nextShort1, maxVideoHeight)
     }
-    // Siapkan Short di sekitar halaman aktif selagi yang sekarang diputar.
+    // Siapkan Short di sekitar halaman aktif selagi yang sekarang diputar, dan batalkan prefetch di luar jendela aktif.
+    // Metadata HTML (`fetchMeta`) hanya diambil untuk halaman aktif (0) dan +1 agar hemat CPU & jaringan.
     LaunchedEffect(shortsMode, shorts.index, queue.size) {
-        if (!shortsMode) return@LaunchedEffect
-        for (offset in intArrayOf(0, 1, 2, -1)) queue.getOrNull(shorts.index + offset)?.let { shortsResolver.prefetch(it.url) }
+        if (!shortsMode) {
+            shortsResolver.retainWindow(emptyList())
+            return@LaunchedEffect
+        }
+        val window = listOf(0, 1, 2, -1).mapNotNull { offset -> queue.getOrNull(shorts.index + offset)?.url }
+        val metaWindow = listOf(0, 1).mapNotNull { offset -> queue.getOrNull(shorts.index + offset)?.url }
+        shortsResolver.retainWindow(window, metaWindow)
+        delay(100L)
+        for (offset in intArrayOf(0, 1, 2, -1)) {
+            queue.getOrNull(shorts.index + offset)?.let {
+                shortsResolver.prefetch(it.url, includeMeta = offset == 0 || offset == 1)
+            }
+        }
     }
     // Isi ulang antrean Shorts (tab Shorts maupun Shorts yang dibuka dari Home/Subs) saat sisa halaman tinggal sedikit.
     val shortsNeedMore = shortsMode && (shorts.tabQueue || shorts.infiniteQueue) && queue.isNotEmpty() && queue.size - shorts.index <= 4
@@ -1840,10 +2462,13 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         finally { shorts.moreLoading = false }
     }
     fun nextItem(info: StreamInfo): StreamInfoItem? {
-        val index = queue.indexOfFirst { videoKey(it.url) == videoKey(info.url) }
-        return if (index >= 0) queue.getOrNull(index + 1) else info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url }
+        val key = videoKey(info.url)
+        val inQueue = queue.any { videoKey(it.url) == key }
+        return if (inQueue) nextQueueItemForAdvance(queue, key, queueLoopMode) { videoKey(it.url) }
+        else info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url }
     }
-    val currentOpen = rememberUpdatedState<(String) -> Unit> { openUrl(it) }
+    val currentMinimized = rememberUpdatedState(minimized)
+    val currentOpen = rememberUpdatedState<(String) -> Unit> { openUrl(it, keepMinimized = currentMinimized.value) }
     val currentSelected = rememberUpdatedState(selected)
     val currentInlineInfo = rememberUpdatedState(inlineInfo)
     val currentAutoplay = rememberUpdatedState(autoplay)
@@ -1851,12 +2476,14 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val currentPending = rememberUpdatedState(pendingVideo)
     val currentMaxVideoHeight = rememberUpdatedState(maxVideoHeight)
     val currentQueue = rememberUpdatedState(queue)
+    val currentQueueLoopMode = rememberUpdatedState(queueLoopMode)
     val currentRecover = rememberUpdatedState<(StreamInfo) -> Unit> { recoverShort(it) }
     val currentRefreshForbidden = rememberUpdatedState<suspend (StreamInfo, Long, Boolean) -> Unit> { old, position, play ->
         VideoRepository.evict(old.url)
         val fresh = kotlinx.coroutines.withTimeout(30_000L) { VideoRepository.resolve(old.url, context) }
         if (currentSelected.value?.let { videoKey(it.url) } == videoKey(old.url) && !currentShortsMode.value && currentPending.value == null) {
-            trackState.playQuality(player, context, maxVideoHeight, fresh, trackState.quality, trackState.selectedAudio, position, player.playWhenReady, trackState.forceDirectPlayback)
+            val targetPos = if (fresh.isOngoingLive()) 0L else position
+            trackState.playQuality(player, context, maxVideoHeight, fresh, trackState.quality, trackState.selectedAudio, targetPos, player.playWhenReady, trackState.forceDirectPlayback)
             selected = fresh
         }
     }
@@ -1899,7 +2526,19 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     DisposableEffect(player) {
         var lastLiveRecoveryKey: String? = null
         var lastLiveRecoveryAt = 0L
+        var lastLiveDashKey: String? = null
+        var lastLiveDashWindowStartAt = 0L
+        var liveDashReprepareCount = 0
+        var liveDashRefreshCount = 0
+        var readyMediaId: String? = null
+        var restartedOvershootKey: String? = null
         val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || mediaItem?.mediaId != readyMediaId) {
+                    readyMediaId = null
+                    restartedOvershootKey = null
+                }
+            }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // Shorts berhenti di akhir item (pauseAtEndOfMediaItems) agar tidak lompat ke item yang sudah di-buffer; ulang dari awal.
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && currentShortsMode.value) {
@@ -1928,21 +2567,59 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                         return
                     }
                 }
-                // Bila live DASH gagal diputar sedangkan HLS tersedia, segera fallback ke HLS tanpa resolve ulang.
+                // Pulihkan live DASH dulu (re-sync live edge / refresh URL) sebelum fallback permanen ke HLS agar 2K/4K tidak hilang karena gangguan sesaat.
                 if (liveInfo != null && liveInfo.isOngoingLive() && !currentShortsMode.value &&
-                    trackState.activeManifest == PlaybackManifest.DASH && !liveInfo.hlsUrl.isNullOrBlank()
+                    trackState.activeManifest == PlaybackManifest.DASH
                 ) {
                     val key = videoKey(liveInfo.url)
-                    if (trackState.liveDashFallbackVideoKey != key) {
-                        trackState.liveDashFallbackVideoKey = key
-                        val targetMaxHeight = if (info != null) currentMaxVideoHeight.value else currentMaxVideoHeight.value.coerceAtMost(720)
-                        android.util.Log.w("FlufPlayback", "live DASH error (${error.errorCodeName}); falling back to HLS")
-                        trackState.playQuality(player, context, targetMaxHeight, liveInfo, null, trackState.selectedAudio, 0L, player.playWhenReady)
-                        return
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (lastLiveDashKey != key || now - lastLiveDashWindowStartAt > 120_000L) {
+                        lastLiveDashKey = key
+                        lastLiveDashWindowStartAt = now
+                        liveDashReprepareCount = 0
+                        liveDashRefreshCount = 0
+                    }
+                    when (
+                        decideLiveDashRecoveryAction(
+                            isForbidden = forbidden,
+                            isRecoverableError = isLiveDashRecoverableError(error),
+                            canRefreshSource = info != null,
+                            hasHlsFallback = !liveInfo.hlsUrl.isNullOrBlank(),
+                            reprepareAttemptsInWindow = liveDashReprepareCount,
+                            refreshAttemptsInWindow = liveDashRefreshCount,
+                        )
+                    ) {
+                        LiveDashErrorAction.REPREPARE_LIVE_EDGE -> {
+                            liveDashReprepareCount++
+                            android.util.Log.w("FlufPlayback", "live DASH transient error (${error.errorCodeName}); re-preparing at live edge")
+                            val wasPlaying = player.playWhenReady
+                            player.seekToDefaultPosition()
+                            player.prepare()
+                            if (wasPlaying) player.play()
+                            return
+                        }
+                        LiveDashErrorAction.REFRESH_SOURCE -> {
+                            liveDashRefreshCount++
+                            android.util.Log.w("FlufPlayback", "live DASH error (${error.errorCodeName}); refreshing DASH URLs")
+                            refreshPlayback(info!!, 0L, player.playWhenReady)
+                            return
+                        }
+                        LiveDashErrorAction.FALLBACK_TO_HLS -> {
+                            if (trackState.liveDashFallbackVideoKey != key) {
+                                playbackRefreshJob?.cancel()
+                                refreshingPlaybackKey = null
+                                trackState.liveDashFallbackVideoKey = key
+                                val targetMaxHeight = if (info != null) currentMaxVideoHeight.value else currentMaxVideoHeight.value.coerceAtMost(720)
+                                android.util.Log.w("FlufPlayback", "live DASH error (${error.errorCodeName}); falling back to HLS")
+                                trackState.playQuality(player, context, targetMaxHeight, liveInfo, null, trackState.selectedAudio, 0L, player.playWhenReady)
+                                return
+                            }
+                        }
+                        null -> Unit
                     }
                 }
                 if (info != null && info.isOngoingLive() && !currentShortsMode.value && forbidden) {
-                    refreshPlayback(info, player.currentPosition.coerceAtLeast(0L), player.playWhenReady)
+                    refreshPlayback(info, 0L, player.playWhenReady)
                     return
                 }
                 // URL stream di cache bisa ditolak server; buang agar percobaan berikutnya resolve ulang.
@@ -1950,14 +2627,42 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 if (currentShortsMode.value) info?.let { currentRecover.value(it) }
             }
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    readyMediaId = player.currentMediaItem?.mediaId
+                    return
+                }
+                if (state == Player.STATE_IDLE) {
+                    readyMediaId = null
+                    return
+                }
                 if (currentPending.value != null) return
                 val info = currentSelected.value ?: return
                 if (state == Player.STATE_ENDED && currentShortsMode.value) {
-                    player.seekTo(0); player.play()
+                    player.seekTo(player.currentMediaItemIndex, 0L); player.play()
                 } else if (state == Player.STATE_ENDED) {
+                    val currentKey = videoKey(info.url)
+                    if (player.currentMediaItem?.mediaId != currentKey) return
+                    if (readyMediaId != currentKey) {
+                        val dur = player.duration
+                        if (dur > 0L && player.currentPosition >= dur && restartedOvershootKey != currentKey) {
+                            restartedOvershootKey = currentKey
+                            player.seekTo(0L)
+                            player.play()
+                        }
+                        return
+                    }
+                    if (currentQueueLoopMode.value == QueueLoopMode.ONE) {
+                        player.seekTo(0L)
+                        player.play()
+                        return
+                    }
                     val list = currentQueue.value
-                    val index = list.indexOfFirst { videoKey(it.url) == videoKey(info.url) }
-                    val next = if (index >= 0) list.getOrNull(index + 1) else if (currentAutoplay.value) info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url } else null
+                    val inQueue = list.any { videoKey(it.url) == currentKey }
+                    val next = if (inQueue) {
+                        nextQueueItemForAdvance(list, currentKey, currentQueueLoopMode.value) { videoKey(it.url) }
+                    } else if (currentAutoplay.value) {
+                        info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url }
+                    } else null
                     if (next != null) {
                         PlaybackSessionHost.keepForegroundDuringTransition = PlayerSettings.backgroundPlayback
                         player.setPlaybackSpeed(1f)
@@ -1973,6 +2678,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         selected?.url,
         shortsMode,
         queue,
+        queueLoopMode,
         autoplay,
         PlayerSettings.backgroundPlayback,
         PlayerSettings.dualModeEnabled,
@@ -1982,7 +2688,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         dualController.model.slot2.info?.url,
         dualController.secondaryAllocated,
     ) {
-        val dualSlotInfo = if (PlayerSettings.dualModeEnabled && dualWatchOpen) {
+        val dualSlotInfo = if (PlayerSettings.dualModeEnabled) {
             dualController.model.slotOf(dualController.model.focusedSlot).info
         } else null
         val dualSlotPlayer = if (PlayerSettings.dualModeEnabled && dualController.model.focusedSlot == 2) {
@@ -2005,24 +2711,49 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     tag = "online",
                     player = activeTargetPlayer,
                     hasNext = {
-                        if (PlayerSettings.dualModeEnabled) return@Target false
+                        if (PlayerSettings.dualModeEnabled) {
+                            val slotInfo = dualController.model.slotOf(dualController.model.focusedSlot).info
+                            return@Target slotInfo?.let { info ->
+                                info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url && !it.isShortFormContent }
+                            } != null
+                        }
                         val active = currentSelected.value ?: return@Target false
                         val list = currentQueue.value
-                        val index = list.indexOfFirst { videoKey(it.url) == videoKey(active.url) }
-                        if (index >= 0) index + 1 < list.size
+                        val activeKey = videoKey(active.url)
+                        val inQueue = list.any { videoKey(it.url) == activeKey }
+                        if (inQueue) nextQueueItemForAdvance(list, activeKey, currentQueueLoopMode.value) { videoKey(it.url) } != null
                         else currentAutoplay.value && active.relatedItems.filterIsInstance<StreamInfoItem>().any { it.url != active.url }
                     },
                     hasPrevious = {
-                        if (PlayerSettings.dualModeEnabled) return@Target false
+                        if (PlayerSettings.dualModeEnabled) return@Target dualController.canGoBack(dualController.model.focusedSlot)
                         val active = currentSelected.value ?: return@Target false
-                        currentQueue.value.indexOfFirst { videoKey(it.url) == videoKey(active.url) } > 0
+                        previousQueueItem(currentQueue.value, videoKey(active.url), currentQueueLoopMode.value) { videoKey(it.url) } != null
                     },
                     onNext = {
-                        if (PlayerSettings.dualModeEnabled) return@Target
+                        if (PlayerSettings.dualModeEnabled) {
+                            val slotId = dualController.model.focusedSlot
+                            val slotInfo = dualController.model.slotOf(slotId).info
+                            val next = slotInfo?.let { info ->
+                                info.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != info.url && !it.isShortFormContent }
+                            }
+                            if (next != null) {
+                                dualController.loadIntoSlot(
+                                    slotId = slotId,
+                                    item = next,
+                                    context = context,
+                                    scope = scope,
+                                    maxVideoHeight = latestDualMaxVideoHeight,
+                                    primary = player,
+                                    secondaryProvider = { PlaybackSessionHost.obtainSecondaryPlayer(context) },
+                                )
+                            }
+                            return@Target
+                        }
                         val active = currentSelected.value ?: return@Target
                         val list = currentQueue.value
-                        val index = list.indexOfFirst { videoKey(it.url) == videoKey(active.url) }
-                        val next = if (index >= 0) list.getOrNull(index + 1)
+                        val activeKey = videoKey(active.url)
+                        val inQueue = list.any { videoKey(it.url) == activeKey }
+                        val next = if (inQueue) nextQueueItemForAdvance(list, activeKey, currentQueueLoopMode.value) { videoKey(it.url) }
                         else active.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull { it.url != active.url }
                         if (next != null) {
                             PlaybackSessionHost.keepForegroundDuringTransition = PlayerSettings.backgroundPlayback
@@ -2030,11 +2761,19 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                         }
                     },
                     onPrevious = {
-                        if (PlayerSettings.dualModeEnabled) return@Target
+                        if (PlayerSettings.dualModeEnabled) {
+                            dualController.previousInSlot(
+                                slotId = dualController.model.focusedSlot,
+                                context = context,
+                                scope = scope,
+                                maxVideoHeight = latestDualMaxVideoHeight,
+                                primary = player,
+                                secondaryProvider = { PlaybackSessionHost.obtainSecondaryPlayer(context) },
+                            )
+                            return@Target
+                        }
                         val active = currentSelected.value ?: return@Target
-                        val list = currentQueue.value
-                        val index = list.indexOfFirst { videoKey(it.url) == videoKey(active.url) }
-                        val prev = list.getOrNull(index - 1)
+                        val prev = previousQueueItem(currentQueue.value, videoKey(active.url), currentQueueLoopMode.value) { videoKey(it.url) }
                         if (prev != null) {
                             PlaybackSessionHost.keepForegroundDuringTransition = PlayerSettings.backgroundPlayback
                             currentOpen.value(prev.url)
@@ -2056,7 +2795,17 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             PlaybackSessionHost.syncService(context)
         }
     }
-    LaunchedEffect(selected, activePlaylistId, YouTubeAuth.sessionRevision, YouTubeAuth.isLoggedIn, PlaybackTracker.settingsRevision) {
+    LaunchedEffect(selected, activePlaylistId, YouTubeAuth.sessionRevision, YouTubeAuth.isLoggedIn, PlaybackTracker.settingsRevision, PlayerSettings.dualModeEnabled, shortsMode, dualController.model.focusedSlot, dualController.model.slotOf(dualController.model.focusedSlot).info?.url, dualController.secondaryAllocated) {
+        if (PlayerSettings.dualModeEnabled && !shortsMode) {
+            val dualInfo = dualController.model.slotOf(dualController.model.focusedSlot).info
+            val dualPlayer = if (dualController.model.focusedSlot == 2) PlaybackSessionHost.currentSecondaryPlayer() else player
+            if (dualInfo != null && dualPlayer != null) {
+                PlaybackTracker.start(videoKey(dualInfo.url), dualInfo.duration, context, null, { dualPlayer.isPlaying }) { dualPlayer.currentPosition }
+            } else {
+                PlaybackTracker.stop()
+            }
+            return@LaunchedEffect
+        }
         val info = selected
         if (info != null) {
             PlaybackTracker.start(videoKey(info.url), info.duration, context, activePlaylistId, { player.isPlaying }) { player.currentPosition }
@@ -2066,15 +2815,52 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     }
     DisposableEffect(player) { onDispose { PlaybackTracker.stop(sendFinal = false) } }
     LaunchedEffect(selected) {
+        var lastSavedPos = -1L
         while (selected != null) {
-            delay(5000)
+            delay(if (player.isPlaying) 5000L else 10_000L)
             selected?.let { info ->
-                WatchHistory.recordPlaybackPosition(
-                    watchPrefs,
-                    info.url,
-                    player.currentPosition.coerceAtLeast(0),
-                    player.duration
-                )
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                if (pos != lastSavedPos) {
+                    lastSavedPos = pos
+                    WatchHistory.recordPlaybackPosition(
+                        watchPrefs,
+                        info.url,
+                        pos,
+                        player.duration
+                    )
+                }
+            }
+        }
+    }
+    LaunchedEffect(PlayerSettings.dualModeEnabled, dualController.model.slot1.info?.url) {
+        val info = dualController.model.slot1.info
+        if (!PlayerSettings.dualModeEnabled || info == null) return@LaunchedEffect
+        saveDualSlotPosition(1)
+        var lastSavedPos = -1L
+        while (true) {
+            delay(5000L)
+            if (!PlayerSettings.dualModeEnabled || dualController.model.slot1.info?.url != info.url) break
+            if (shortsMode) continue
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            if (pos != lastSavedPos) {
+                lastSavedPos = pos
+                WatchHistory.recordPlaybackPosition(watchPrefs, info.url, pos, player.duration)
+            }
+        }
+    }
+    LaunchedEffect(PlayerSettings.dualModeEnabled, dualController.model.slot2.info?.url) {
+        val info = dualController.model.slot2.info
+        if (!PlayerSettings.dualModeEnabled || info == null) return@LaunchedEffect
+        saveDualSlotPosition(2)
+        var lastSavedPos = -1L
+        while (true) {
+            delay(5000L)
+            if (!PlayerSettings.dualModeEnabled || dualController.model.slot2.info?.url != info.url) break
+            val slotPlayer = PlaybackSessionHost.currentSecondaryPlayer() ?: continue
+            val pos = slotPlayer.currentPosition.coerceAtLeast(0L)
+            if (pos != lastSavedPos) {
+                lastSavedPos = pos
+                WatchHistory.recordPlaybackPosition(watchPrefs, info.url, pos, slotPlayer.duration)
             }
         }
     }
@@ -2090,38 +2876,65 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 playPlaylistContext(listId, initialVideoUrl = null)
             (host.endsWith("youtu.be") || (host.contains("youtube.com") && path == "/watch")) && listId != null ->
                 playPlaylistContext(listId, initialVideoUrl = vid?.let { "https://www.youtube.com/watch?v=$it" })
-            host.endsWith("youtu.be") || (host.contains("youtube.com") && (path == "/watch" || path.startsWith("/shorts/"))) -> openUrl(uri.toString())
+            host.endsWith("youtu.be") || (host.contains("youtube.com") && (path == "/watch" || path.startsWith("/shorts/") || path.startsWith("/live/"))) -> openUrl(uri.toString())
             host.contains("youtube.com") && (path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/c/") || path.startsWith("/user/")) -> openChannel(uri.toString())
             else -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
         }
     }
-    // The feed stays under the watch page while the player moves, so the mini player lands on the feed it returns to.
-    val gridState = rememberLazyGridState()
-    val target = if (fullscreen) 0f else dragProgress ?: if (minimized) 1f else 0f
-    val progress by animateFloatAsState(targetValue = target, animationSpec = tween(if (dragProgress == null) 300 else 0, easing = FastOutSlowInEasing), label = "player transition")
-    // Keep the watch screen intact at the start of a short drag. After that,
-    // quickly form the mini player while its vertical position keeps following the gesture.
-    val collapse = FastOutSlowInEasing.transform(((progress - .12f) / .22f).coerceIn(0f, 1f))
-    val watchFade = ((progress - .22f) / .12f).coerceIn(0f, 1f)
-    val verticalProgress = if (progress <= .12f) progress * .25f else (.03f + (progress - .12f) * (0.97f / .88f)).coerceIn(0f, 1f)
-    // A pending video replaces the old selection visually, including while its mini-player is visible.
-    val info = selected?.takeIf { pendingVideo == null }?.takeUnless { minimized && progress > .999f }
-    val showFeed = selected == null || minimized || progress > 0f
+    val homeCardActions = HomeCardActions(
+        onLike = { item -> rateVideo(videoKey(item.url), item.uploaderUrl, 1) },
+        onComments = { item ->
+            homeCommentsLoading = true
+            scope.launch {
+                try {
+                    val resolved = withTimeoutOrNull(20_000) { VideoRepository.resolve(item.url, context) }
+                    if (resolved != null) homeComments = item to resolved
+                    else android.widget.Toast.makeText(context, "Couldn't load comments", android.widget.Toast.LENGTH_SHORT).show()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { android.widget.Toast.makeText(context, "Couldn't load comments", android.widget.Toast.LENGTH_SHORT).show() }
+                finally { homeCommentsLoading = false }
+            }
+        },
+        onSave = { item -> if (YouTubeAuth.isLoggedIn) savePlaylistVideoId = videoKey(item.url) else showLoginDialog = true },
+    )
+    // Kurva transisi minimize yang mulus sejak frame pertama; dibaca lewat lambda / sub-scope agar App() tidak recompose per frame.
+    fun collapseOf(p: Float): Float = FastOutSlowInEasing.transform((p / 0.85f).coerceIn(0f, 1f))
+    fun watchFadeOf(p: Float): Float = (p / 0.45f).coerceIn(0f, 1f)
+    fun verticalProgressOf(p: Float): Float = p.coerceIn(0f, 1f)
+    val isFullyMinimized by remember { derivedStateOf { minimizeAnim.value > .999f } }
+    // Pertahankan WatchPageHost tetap mounted selama video aktif (skip placement saat full-minimized)
+    // agar klik mini player -> Watch Screen instan 0 remount & tidak memicu refetch rekomendasi/komentar/engagement.
+    val info = selected?.takeIf { pendingVideo == null }
+    // Pertahankan Home Feed tetap terpasang di bawah Watch Screen agar tidak ada spike remount saat minimize dimulai
+    // dan bottomNavShown / miniBottomClearance tetap stabil sepanjang animasi.
+    val showingDualWatch = PlayerSettings.dualModeEnabled && dualWatchOpen && !shortsMode
+    val showFeed = !showingDualWatch && !fullscreen && (!shortsMode || minimized)
+    val channelClosed = !browse.isChannelOpen
+    LaunchedEffect(channelClosed) {
+        val saved = feedScrollBeforeChannel
+        if (!channelClosed || saved == null) return@LaunchedEffect
+        feedScrollBeforeChannel = null
+        if (browse.playlist != null || searchState.mode) return@LaunchedEffect
+        browseEnter.snapTo(0f)
+        runCatching { gridState.scrollToItem(saved.first, saved.second) }
+        browseEnter.animateTo(1f, tween(200, easing = FastOutSlowInEasing))
+    }
     val selectTab: (String) -> Unit = { tab ->
         if (tab == "search") {
             if (shortsMode && !minimized) closePlayer()
+            else if (!shortsMode && selected == null && pendingVideo == null && !PlayerSettings.dualModeEnabled) restoreRegularWatchAfterShorts()
+            if (mainTab == "shorts") mainTab = "home"
             searchState.active = true
         } else {
             if (tab != "shorts" && shortsMode && !minimized) closePlayer()
+            else if (tab != "shorts" && !shortsMode && selected == null && pendingVideo == null && !PlayerSettings.dualModeEnabled) restoreRegularWatchAfterShorts()
             if (tab == "shorts" && mainTab != "shorts") {
-                prepareShortsForDualMode()
-                if (pendingVideo != null) closePlayer()
+                prepareShortsPlayback()
                 // Masuk ke layar Shorts seketika (hitam + spinner); antrean diisi oleh efek pemuatan feed.
-                if (selected != null && !shortsMode) { savePosition(); player.stop(); player.clearMediaItems(); selected = null; trackState.quality = null; trackState.selectedAudio = null }
                 minimized = false; shortsMode = true; shorts.tabQueue = true
                 queue = emptyList(); shorts.index = 0; shorts.error = null; shorts.loading = true
             }
-            mainTab = tab; showHistory = false; accountPlaylist = null; searchState.mode = false; searchState.active = false; browse.closeChannelSearch(); browse.channel = null; browse.playlist = null; feedState.category = feedState.homeChipTitle; feedState.selectedChip = null; feedState.categoryItems = emptyList(); feedState.categoryEntries = emptyList(); feedState.categoryContinuation = null; error = null
+            mainTab = tab; showHistory = false; showSettings = false; accountPlaylist = null; searchState.mode = false; searchState.active = false; cancelChannelJobs(); browse.clearChannel(); browse.playlist = null; feedState.category = feedState.homeChipTitle; feedState.selectedChip = null; feedState.categoryItems = emptyList(); feedState.categoryEntries = emptyList(); feedState.categoryContinuation = null; error = null
         }
     }
     val offlineMini = OfflinePlaybackBridge.session
@@ -2131,7 +2944,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 dualWatchOpen = false
                 PlaybackSessionHost.pauseAllOnlinePlayers()
             }
-            closePlayer()
+            closePlayer(restoreShortsBackup = false)
         }
     }
     val incoming = (context as? MainActivity)?.incomingVideo
@@ -2179,8 +2992,15 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         val wideWatch = isWideWatchLayout(maxWidth, maxHeight)
         val screenWidth = maxWidth
         val screenHeight = maxHeight
-        val showTopTabs = showFeed && !searchState.active && browse.playlist == null && browse.channel == null && !searchState.mode && (mainTab == "home" || mainTab == "subscriptions")
+        val showTopTabs = showFeed && !searchState.active && browse.playlist == null && !browse.isChannelOpen && !searchState.mode && (mainTab == "home" || mainTab == "subscriptions")
         val allowTopBarCollapse = showTopTabs && screenWidth < 600.dp
+        val isTabletWidth = LocalConfiguration.current.smallestScreenWidthDp >= 600
+        val bottomNavAutoHide = rememberBottomNavAutoHideState(
+            mainTab, searchState.active, searchState.mode,
+            browse.channel?.info?.url ?: browse.pendingChannel?.url, browse.playlist?.id, feedState.category, showFeed
+        )
+        val bottomNavShown = showFeed && !searchState.active && !fullscreen && (isTabletWidth || bottomNavAutoHide.visible)
+        val miniBottomClearance = if (bottomNavShown) 57.dp else 0.dp
         val density = LocalDensity.current
         val topBarHeightDp = 52.dp
         val topBarHeightPx = with(density) { topBarHeightDp.toPx() }
@@ -2211,14 +3031,15 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
         Box(
-            (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding())
+            (if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().topAndHorizontalSafeInsets())
+                .nestedScroll(bottomNavAutoHide.nestedScrollConnection)
                 .nestedScroll(topBarCollapseConnection)
         ) {
             Column(Modifier.fillMaxSize()) {
             if (showFeed) {
-                val channelTitleVisible by remember(browse.channel, browse.playlist, browse.channelSearchActive, browse.channelSearchSubmitted, gridState) {
+                val channelTitleVisible by remember(browse.channel, browse.pendingChannel, browse.playlist, browse.channelSearchActive, browse.channelSearchSubmitted, gridState) {
                     derivedStateOf {
-                        browse.channel == null ||
+                        !browse.isChannelOpen ||
                             browse.playlist != null ||
                             browse.channelSearchActive ||
                             browse.channelSearchSubmitted.isNotBlank() ||
@@ -2233,9 +3054,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                         onQueryChange = { searchState.queryField = it },
                         onSearch = { search() },
                         onCloseSearch = { searchState.active = false; keyboard?.hide() },
-                        showBack = browse.playlist != null || browse.channel != null || searchState.mode,
+                        showBack = browse.playlist != null || browse.isChannelOpen || searchState.mode,
                         onBack = { back() },
-                        searchTitle = searchState.lastSearch.takeIf { searchState.mode && browse.playlist == null && browse.channel == null },
+                        searchTitle = searchState.lastSearch.takeIf { searchState.mode && browse.playlist == null && !browse.isChannelOpen },
                         onEditSearch = { searchState.setQueryText(searchState.lastSearch); searchState.active = true },
                         onClearSearch = { searchState.setQueryText("", cursorAtEnd = false); searchState.active = true },
                         onVoiceSearchResult = { spoken -> search(spoken) },
@@ -2247,19 +3068,19 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                                 searchState.filter = newFilter
                             }
                         },
-                        channelShareUrl = if (browse.playlist == null) browse.channel?.info?.url else null,
-                        channelName = if (browse.playlist == null) browse.channel?.info?.name else browse.playlist?.name,
+                        channelShareUrl = if (browse.playlist == null) browse.channel?.info?.url ?: browse.pendingChannel?.url else null,
+                        channelName = if (browse.playlist == null) browse.channel?.info?.name ?: browse.pendingChannel?.name else browse.playlist?.name,
                         channelTitleVisible = channelTitleVisible,
                         channelSearchActive = browse.channelSearchActive,
                         channelSearchQuery = browse.channelSearchQuery,
                         onChannelSearchQueryChange = { browse.channelSearchQuery = it },
-                        onToggleChannelSearch = { active ->
+                        onToggleChannelSearch = if (browse.channel != null) { active ->
                             if (active) {
                                 browse.channelSearchActive = true
                             } else {
                                 browse.closeChannelSearch()
                             }
-                        },
+                        } else null,
                         onSubmitChannelSearch = {
                             browse.channelSearchActive = false
                             browse.submitChannelSearch(browse.channelSearchQuery, scope)
@@ -2293,7 +3114,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 { feedState.selectCategory(it, false, scope, relatedCachePrefs, watchHistory, hidden, loading, { home }, { loading = it }, { error = it }) },
                 { feedState.selectChip(it, false, scope, relatedCachePrefs, watchHistory, hidden, loading, { home }, { loading = it }, { error = it }) }
             )
-            if (loading && showFeed && (browse.channel != null || browse.playlist != null || searchState.active)) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (loading && showFeed && (browse.isChannelOpen || browse.playlist != null || searchState.active)) LinearProgressIndicator(Modifier.fillMaxWidth())
             val activePickingSlot = dualController.model.pickingSlot
             if (PlayerSettings.dualModeEnabled && activePickingSlot != null && showFeed) {
                 Row(
@@ -2319,7 +3140,13 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                         modifier = Modifier.clickable {
                             dualController.model.clearPicking()
                             dualWatchOpen = true
-                            dualController.resumeUnchangedSlots(player, PlaybackSessionHost.currentSecondaryPlayer())
+                            dualController.resumeUnchangedSlots(
+                                primary = player,
+                                secondary = PlaybackSessionHost.currentSecondaryPlayer(),
+                                context = context,
+                                scope = scope,
+                                maxVideoHeight = maxVideoHeight,
+                            )
                         },
                     )
                 }
@@ -2370,9 +3197,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     onSearch = { search(it) },
                     onRemoveHistory = { searchHistory.remove(it) },
                     onPickSuggestion = { searchState.fillQueryFromSuggestion(it) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).navigationBarsPadding().imePadding(),
                 )
-            } else if (showFeed && mainTab != "home" && browse.channel == null && browse.playlist == null && !searchState.mode) {
+            } else if (showFeed && mainTab != "home" && !browse.isChannelOpen && browse.playlist == null && !searchState.mode) {
                 LibraryTab(
                     modifier = Modifier.weight(1f), tab = mainTab, videos = if (accountHistoryLoggedIn) accountHistoryPreview(accountHistory.entries) else watchHistory,
                     historySource = if (accountHistoryLoggedIn) "From your YouTube account" else "Watched on this device",
@@ -2384,51 +3211,10 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     onOpenPlaylist = { accountPlaylist = it }, historyActions = historyActions,
                     onDownloads = { player.pause(); SavedDownloads.open(context) },
                     onAccount = { if (YouTubeAuth.isLoggedIn || YouTubeAuth.savedAccounts.isNotEmpty()) showAccountDialog = true else showLoginDialog = true },
+                    onSettings = { showSettings = true },
                     shortsLoading = shorts.loading || (mainTab == "shorts" && loading),
                     shortsError = shorts.error ?: if (mainTab == "shorts") error else null,
                     onSearchShorts = { error = null; shorts.request++ },
-                    onToggleDualMode = { enabled ->
-                        if (enabled) {
-                            stopInlinePlayback()
-                            openJob?.cancel(); openJob = null
-                            playlistQueueJob?.cancel(); playlistQueueJob = null
-                            PlayerSettings.updateDualModeEnabled(true)
-                            val activeSingle = selected
-                            if (activeSingle != null) {
-                                dualController.adoptSingleToSlot1(activeSingle, trackState)
-                                selected = null
-                                pendingVideo = null
-                                minimized = false
-                                if (fullscreen) setFullscreen(false)
-                                chaptersOpen = false
-                            } else {
-                                pendingVideo = null
-                            }
-                            dualController.syncAudio(player, PlaybackSessionHost.currentSecondaryPlayer())
-                        } else {
-                            PlayerSettings.updateDualModeEnabled(false)
-                            dualWatchOpen = false
-                            dualController.model.clearPicking()
-                            val keepInfo = dualController.model.slot1.info
-                            val hadError = dualController.model.slot1.error != null
-                            if (keepInfo != null && !hadError) {
-                                trackState.copyFrom(dualController.trackState1)
-                                dualController.releaseAll(player, stopPrimary = false)
-                                selected = keepInfo
-                                minimized = true
-                            } else {
-                                dualController.releaseAll(player, stopPrimary = true)
-                            }
-                        }
-                    },
-                    onSelectDualAudioPolicy = { policy ->
-                        dualController.setAudioPolicy(policy, player, PlaybackSessionHost.currentSecondaryPlayer())
-                    },
-                    onOpenDualPlayer = {
-                        dualController.model.clearPicking()
-                        dualWatchOpen = true
-                        dualController.resumeUnchangedSlots(player, PlaybackSessionHost.currentSecondaryPlayer())
-                    },
                     subscriptionsContent = {
                         SubscriptionsScreen(
                             entries = subs.entries,
@@ -2448,6 +3234,8 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                             onNotInterested = { item -> hidden.hideVideo(item.url) },
                             onInlineCandidateChanged = if (PlayerSettings.dualModeEnabled || dualWatchOpen) null else { candidate -> inlineCandidate = candidate },
                             inlineOverlayFor = cardInlineOverlayFor,
+                            onPlayNextInQueue = { enqueueStream(it, true) },
+                            onPlayLastInQueue = { enqueueStream(it, false) },
                         )
                     }
                 )
@@ -2461,7 +3249,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     gridState = gridState,
                     loading = loading,
                     error = error,
-                    pullToRefreshEnabled = !showHistory && (selected == null || minimized) && !feedState.feedLoading,
+                    pullToRefreshEnabled = !showHistory && !showSettings && (selected == null || minimized),
                     screenWidth = screenWidth,
                     onLoadHome = { refresh -> feedState.loadHome(refresh, scope, topics, homeCachePrefs, relatedCachePrefs, watchHistory, searchHistory, hidden, loading, { home }, { home = it }, { loading = it }, { error = it }) },
                     onSelectCategory = { cat, retry -> feedState.selectCategory(cat, retry, scope, relatedCachePrefs, watchHistory, hidden, loading, { home }, { loading = it }, { error = it }) },
@@ -2471,6 +3259,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     onSubscribeChannel = { channelId, sub, hint -> subscribeChannelId(channelId, sub, hint) },
                     onNotificationPreference = { channelId, pref -> setChannelNotificationPref(channelId, pref) },
                     onLoadChannelTab = { tab -> browse.loadChannelTab(tab, scope, loading, { loading = it }, { error = it }) },
+                    onSelectChannelSort = { order -> browse.selectChannelSort(order, scope, loading, { loading = it }, { error = it }) },
                     onSearch = { query, filter -> search(query, filter) },
                     onOpenChannel = { url -> openChannel(url) },
                     onOpenPlaylist = { url -> openPlaylist(url) },
@@ -2491,12 +3280,65 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     onClearChannelSearch = { browse.closeChannelSearch() },
                     onInlineCandidateChanged = if (PlayerSettings.dualModeEnabled || dualWatchOpen) null else { candidate -> inlineCandidate = candidate },
                     inlineOverlayFor = cardInlineOverlayFor,
+                    homeCardActions = homeCardActions,
+                    onPlayNextInQueue = { enqueueStream(it, true) },
+                    onPlayLastInQueue = { enqueueStream(it, false) },
+                    // Masuk channel bergeser dari kanan, kembali ke beranda dari kiri; disembunyikan sampai posisi scroll beranda dipulihkan.
+                    modifier = Modifier.graphicsLayer {
+                        val enter = if (!browse.isChannelOpen && feedScrollBeforeChannel != null) 0f else browseEnter.value
+                        alpha = enter
+                        translationX = (1f - enter) * (if (browse.isChannelOpen) 24.dp else (-24).dp).toPx()
+                    },
+                )
+            }
+            }
+            if (PlayerSettings.dualModeEnabled && !dualWatchOpen && !shortsMode && showFeed && !searchState.active &&
+                dualController.model.pickingSlot == null &&
+                (dualController.model.slot1.info != null || dualController.model.slot2.info != null)
+            ) {
+                DualMiniBar(
+                    slot1 = dualController.model.slot1,
+                    slot2 = dualController.model.slot2,
+                    primaryPlayer = player,
+                    secondaryPlayer = if (dualController.secondaryAllocated) PlaybackSessionHost.currentSecondaryPlayer() else null,
+                    onOpen = { dualWatchOpen = true },
+                    onTogglePlay = { slotId ->
+                        val slotPlayer = if (slotId == 2) PlaybackSessionHost.currentSecondaryPlayer() else player
+                        if (slotPlayer != null) {
+                            if (slotPlayer.playWhenReady) {
+                                slotPlayer.pause()
+                            } else {
+                                if (slotPlayer.playbackState == Player.STATE_IDLE) slotPlayer.prepare()
+                                slotPlayer.play()
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                        .padding(bottom = miniBottomClearance),
                 )
             }
             val currentNavTab = if (searchState.active || (searchState.mode && !shortsMode)) "search" else if (mainTab == "subscriptions") "home" else mainTab
             if (showFeed && !searchState.active) {
-                HomeNavigation(selected = currentNavTab, onSelect = selectTab, docked = true)
+                Box(Modifier.align(Alignment.BottomCenter)) {
+                    HomeNavigation(selected = currentNavTab, onSelect = selectTab, visible = bottomNavAutoHide.visible)
+                }
             }
+            if (homeCommentsLoading) CircularProgressIndicator(Modifier.align(Alignment.Center), color = TextPrimary)
+            homeComments?.let { (item, commentsInfo) ->
+                BackHandler { homeComments = null }
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .3f)).clickable { homeComments = null })
+                CommentsPanel(
+                    rememberComments(commentsInfo.url), commentsInfo, draggable = true,
+                    onDismiss = { homeComments = null },
+                    onLink = { link ->
+                        homeComments = null
+                        if (timestampSeconds(link, commentsInfo.id) != null) open(item) else openLink(commentsInfo, link)
+                    },
+                    onChannel = { homeComments = null; openChannel(it) },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.7f)
+                )
             }
         }
         if (showHistory && (selected == null || minimized)) {
@@ -2508,11 +3350,113 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 onNavigate = { selectTab(it) }, historyActions = historyActions,
             ) else WatchHistoryScreen(watchHistory, onBack = { if (accountHistoryLoggedIn && accountHistory.deviceHistory) accountHistory.deviceHistory = false else showHistory = false }, onOpen = { entry -> openHistoryEntry(entry) }, onClear = { WatchHistory.clear(watchPrefs); watchHistory = emptyList() }, onRemove = { entry -> WatchHistory.remove(watchPrefs, entry.url); watchHistory = WatchHistory.read(watchPrefs) }, historyActions = historyActions, onResetRecommendations = if (hidden.videos.isNotEmpty() || hidden.channels.isNotEmpty()) {{ hidden.reset() }} else null)
         }
-        accountPlaylist?.takeIf { !showHistory && !shortsMode && (selected == null || minimized) }?.let { collection ->
-            AccountPlaylistScreen(collection, onBack = { accountPlaylist = null }, onNavigate = selectTab,
+        if (showSettings && (selected == null || minimized)) {
+            SettingsScreen(
+                autoplay = autoplay,
+                onAutoplayChange = { enabled ->
+                    autoplay = enabled
+                    watchPrefs.edit().putBoolean("autoplay", enabled).apply()
+                },
+                onAudioPreferenceChange = { preference ->
+                    val current = selected
+                    if (current != null) {
+                        trackState.changePreferredAudio(player, context, maxVideoHeight, current, preference)
+                    } else {
+                        PlayerSettings.updateAudioPreference(preference)
+                    }
+                },
+                onVideoQualityPolicyChange = { syncMaxVideoHeightFromSettings() },
+                onInlineStartMutedChange = { muted ->
+                    inlineMuted = muted
+                    if (inlineInfo != null && selected == null) {
+                        player.volume = if (muted) 0f else 1f
+                        player.setAudioAttributes(AudioAttributes.DEFAULT, !muted)
+                    }
+                },
+                onToggleDualMode = { enabled ->
+                    regularShortsBackup = null
+                    if (enabled) {
+                        stopInlinePlayback()
+                        openJob?.cancel(); openJob = null
+                        playlistQueueJob?.cancel(); playlistQueueJob = null
+                        PlayerSettings.updateDualModeEnabled(true)
+                        val activeSingle = selected
+                        if (activeSingle != null) {
+                            dualController.adoptSingleToSlot1(activeSingle, trackState)
+                            selected = null
+                            pendingVideo = null
+                            minimized = false
+                            if (fullscreen) setFullscreen(false)
+                            chaptersOpen = false
+                        } else {
+                            pendingVideo = null
+                        }
+                        dualController.syncAudio(player, PlaybackSessionHost.currentSecondaryPlayer())
+                    } else {
+                        saveDualSlotPosition(1)
+                        saveDualSlotPosition(2)
+                        PlayerSettings.updateDualModeEnabled(false)
+                        dualWatchOpen = false
+                        dualController.model.clearPicking()
+                        val keepInfo = dualController.model.slot1.info
+                        val hadError = dualController.model.slot1.error != null || dualController.model.slot1.recovering
+                        if (keepInfo != null && !hadError) {
+                            trackState.copyFrom(dualController.trackState1)
+                            dualController.releaseAll(player, stopPrimary = false)
+                            selected = keepInfo
+                            minimized = true
+                        } else {
+                            dualController.releaseAll(player, stopPrimary = true)
+                        }
+                    }
+                },
+                onSelectDualAudioPolicy = { policy ->
+                    dualController.setAudioPolicy(policy, player, PlaybackSessionHost.currentSecondaryPlayer())
+                },
+                onOpenDualPlayer = {
+                    showSettings = false
+                    dualController.model.clearPicking()
+                    dualWatchOpen = true
+                    dualController.resumeUnchangedSlots(
+                        primary = player,
+                        secondary = PlaybackSessionHost.currentSecondaryPlayer(),
+                        context = context,
+                        scope = scope,
+                        maxVideoHeight = maxVideoHeight,
+                    )
+                },
+                localWatchHistoryCount = watchHistory.size,
+                searchHistoryCount = searchHistory.entries.size,
+                hiddenItemsCount = hidden.videos.size + hidden.channels.size,
+                onAccount = {
+                    if (YouTubeAuth.isLoggedIn || YouTubeAuth.savedAccounts.isNotEmpty()) showAccountDialog = true
+                    else showLoginDialog = true
+                },
+                onClearWatchHistory = {
+                    WatchHistory.clear(watchPrefs)
+                    watchHistory = emptyList()
+                },
+                onClearSearchHistory = { searchHistory.clear() },
+                onResetHiddenFeed = { hidden.reset() },
+                onClearFeedCaches = {
+                    HomeFeedCache.clear(homeCachePrefs)
+                    HomeFeedCache.clear(relatedCachePrefs)
+                },
+                onBack = { showSettings = false },
+            )
+        }
+        accountPlaylist?.takeIf { !showHistory && !showSettings && !shortsMode && (selected == null || minimized) }?.let { collection ->
+            AccountPlaylistScreen(
+                collection,
+                onBack = { accountPlaylist = null },
+                onNavigate = selectTab,
                 onOpen = { video, entries -> playAccountPlaylist(collection, entries, video, shortsAsHistory = true) },
                 onPlay = { entries -> entries.firstOrNull()?.let { playAccountPlaylist(collection, entries, it, shortsAsHistory = false) } },
-                onSave = historyActions.save, onShare = historyActions.share)
+                onSave = historyActions.save,
+                onShare = historyActions.share,
+                onPlayNextInQueue = { historyActions.queue(it, true) },
+                onPlayLastInQueue = { historyActions.queue(it, false) },
+            )
         }
         val playerLiveKey = selected?.takeIf { !shortsMode }?.let { videoKey(it.url) }
         val playerLive = rememberPlayerLive(player, playerLiveKey)
@@ -2522,7 +3466,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 streamType == org.schabi.newpipe.extractor.stream.StreamType.AUDIO_LIVE_STREAM
             val postLive = streamType == org.schabi.newpipe.extractor.stream.StreamType.POST_LIVE_STREAM ||
                 streamType == org.schabi.newpipe.extractor.stream.StreamType.POST_LIVE_AUDIO_STREAM
-            rememberLiveChat(current.url, liveStream || (!postLive && playerLive), postLive, player)
+            rememberLiveChat(current.url, liveStream || (!postLive && playerLive), postLive, player, active = !minimized)
         }
         var fullscreenChat by remember(selected?.url) { mutableStateOf(true) }
         // Move the opaque watch page down with the player before fading it out.
@@ -2534,9 +3478,10 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 activeChatState = activeChatState,
                 chaptersOpen = chaptersOpen,
                 onChaptersOpenChange = { chaptersOpen = it },
-                watchFade = watchFade,
+                watchFade = { watchFadeOf(minimizeAnim.value) },
                 fullscreen = fullscreen,
-                verticalProgress = verticalProgress,
+                minimized = minimized,
+                verticalProgress = { verticalProgressOf(minimizeAnim.value) },
                 exitDragging = exitDragging,
                 keepChatOpenOnFullscreenExit = fullscreenChat,
                 wideWatch = wideWatch,
@@ -2544,12 +3489,97 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 queue = queue,
                 activePlaylistTitle = activePlaylistTitle,
                 activePlaylistId = activePlaylistId,
+                queueLoopMode = queueLoopMode,
+                queueShuffled = queueShuffled,
                 onOpenFullPlaylist = activePlaylistId?.takeUnless { it.startsWith("RD") }?.let { pid ->
                     {
                         minimized = true
                         showHistory = false
                         accountPlaylist = AccountPlaylist(pid.removePrefix("VL"), activePlaylistTitle ?: "Playlist", queue.firstOrNull()?.thumbnails?.lastOrNull()?.url.orEmpty())
                     }
+                },
+                onPlayNextInQueue = { enqueueStream(it, true) },
+                onPlayLastInQueue = { enqueueStream(it, false) },
+                onRemoveQueueItem = { idx ->
+                    val removed = queue.getOrNull(idx)
+                    if (removed != null) {
+                        val wasCurrent = selected?.let { videoKey(it.url) == videoKey(removed.url) } == true
+                        val updated = removeFromQueue(queue, idx)
+                        queue = updated
+                        queueOriginalOrder = queueOriginalOrder?.let { orig ->
+                            val origIdx = orig.indexOfFirst { videoKey(it.url) == videoKey(removed.url) }
+                            if (origIdx >= 0) removeFromQueue(orig, origIdx) else orig
+                        }
+                        if (updated.isEmpty()) {
+                            activePlaylistId = null
+                            activePlaylistTitle = null
+                            activePlaylistCount = null
+                            resetQueueModes()
+                        } else if (wasCurrent) {
+                            val nextAfterRemove = updated[idx.coerceAtMost(updated.lastIndex)]
+                            openUrl(
+                                nextAfterRemove.url,
+                                PendingVideo(
+                                    nextAfterRemove.url,
+                                    nextAfterRemove.name.orEmpty(),
+                                    nextAfterRemove.uploaderName.orEmpty(),
+                                    nextAfterRemove.thumbnails.lastOrNull()?.url
+                                ),
+                                resumeLocal = false,
+                                keepMinimized = minimized
+                            )
+                        }
+                    }
+                },
+                onMoveQueueItem = { fromIdx, toIdx ->
+                    queue = moveQueueItem(queue, fromIdx, toIdx)
+                },
+                onToggleQueueLoop = {
+                    queueLoopMode = when (queueLoopMode) {
+                        QueueLoopMode.OFF -> QueueLoopMode.ALL
+                        QueueLoopMode.ALL -> QueueLoopMode.ONE
+                        QueueLoopMode.ONE -> QueueLoopMode.OFF
+                    }
+                    val label = when (queueLoopMode) {
+                        QueueLoopMode.OFF -> "Loop off"
+                        QueueLoopMode.ALL -> "Looping queue"
+                        QueueLoopMode.ONE -> "Looping current video"
+                    }
+                    android.widget.Toast.makeText(context, label, android.widget.Toast.LENGTH_SHORT).show()
+                },
+                onToggleQueueShuffle = {
+                    if (queue.size > 1) {
+                        if (!queueShuffled) {
+                            queueOriginalOrder = queue
+                            queue = shuffleQueue(queue, selected?.let { videoKey(it.url) }, key = { videoKey(it.url) })
+                            queueShuffled = true
+                        } else {
+                            queueOriginalOrder?.let { orig -> queue = orig }
+                            queueOriginalOrder = null
+                            queueShuffled = false
+                        }
+                    }
+                },
+                onClearQueue = {
+                    playlistQueueJob?.cancel(); playlistQueueJob = null
+                    queue = emptyList()
+                    activePlaylistId = null
+                    activePlaylistTitle = null
+                    activePlaylistCount = null
+                    resetQueueModes()
+                    android.widget.Toast.makeText(context, "Queue cleared", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                onSaveQueue = {
+                    if (!YouTubeAuth.isLoggedIn) {
+                        showLoginDialog = true
+                    } else {
+                        val ids = queue.map { videoKey(it.url) }.filter { it.matches(Regex("[A-Za-z0-9_-]{11}")) }.distinct()
+                        if (ids.isNotEmpty()) saveQueueVideoIds = ids
+                    }
+                },
+                onSaveQueueVideo = { item ->
+                    if (!YouTubeAuth.isLoggedIn) showLoginDialog = true
+                    else savePlaylistVideoId = videoKey(item.url)
                 },
                 showQuality = showQuality,
                 onDismissQuality = { showQuality = false },
@@ -2598,6 +3628,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 onToggleFullscreen = { setFullscreen(!fullscreen) },
                 onBack = { back() },
                 onOpenChannel = { openChannel(it) },
+                onOpenChannelMembership = { openChannel(it, initialTab = VideoRepository.TAB_MEMBERSHIP) },
                 onOpenVideo = { open(it) },
                 onSelectQueueItem = { item ->
                     openUrl(item.url, PendingVideo(item.url, item.name.orEmpty(), item.uploaderName.orEmpty(), item.thumbnails.lastOrNull()?.url), resumeLocal = false)
@@ -2607,6 +3638,12 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 onSubscribeWatch = { sub -> subscribeWatch(info, sub) },
                 onNotificationPreference = { channelId, pref -> setChannelNotificationPref(channelId, pref) },
                 onStartDownload = { height, audio -> startDownload(info, height, audio) },
+                modifier = Modifier.layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        if (!(minimized && isFullyMinimized)) placeable.place(0, 0)
+                    }
+                },
             )
         }
         if (shortsMode && !minimized) {
@@ -2619,6 +3656,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 onRetryItem = { url ->
                     // Buang pemutaran yang gagal supaya efek pemutaran memuat ulang Short ini dari awal.
                     lastRecovered = null; player.stop(); player.clearMediaItems(); selected = null
+                    shortsPreloader.evict(videoKey(url)); shortsPreloader.onActiveSourceChanged(null)
                     shortsResolver.evict(url); shortsResolver.retry(url); shorts.retry++
                 },
                 onRate = { info, direction -> rateWatch(info, direction) },
@@ -2650,15 +3688,46 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             val playingPostLive = playing.streamType == org.schabi.newpipe.extractor.stream.StreamType.POST_LIVE_STREAM ||
                 playing.streamType == org.schabi.newpipe.extractor.stream.StreamType.POST_LIVE_AUDIO_STREAM
             val isPlayingLive = playing.isOngoingLive() || (!playingPostLive && playerLive)
-            val playingChatState = activeChatState ?: rememberLiveChat(playing.url, isPlayingLive, playingPostLive, player)
-            val insets = if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            val playingUpcoming = VideoRepository.upcomingInfo(playing.url)
+            var checkingUpcoming by remember(playing.url) { mutableStateOf(false) }
+            suspend fun checkUpcomingNow(target: StreamInfo) {
+                if (checkingUpcoming) return
+                checkingUpcoming = true
+                try {
+                    VideoRepository.evict(target.url)
+                    val fresh = withTimeoutOrNull(20_000) { VideoRepository.resolve(target.url, context) } ?: return
+                    if (selected?.let { videoKey(it.url) } == videoKey(target.url) && VideoRepository.upcomingInfo(fresh.url) == null) {
+                        startInfo(fresh, 0L, minimized)
+                    } else if (selected?.let { videoKey(it.url) } == videoKey(target.url)) {
+                        selected = fresh
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    checkingUpcoming = false
+                }
+            }
+            LaunchedEffect(playing.url, playingUpcoming != null, shortsMode) {
+                while (playingUpcoming != null && !shortsMode && selected?.let { videoKey(it.url) } == videoKey(playing.url)) {
+                    val remaining = playingUpcoming.scheduledStartMs - System.currentTimeMillis()
+                    val waitMs = if (playingUpcoming.scheduledStartMs > 0L && remaining in 1L..60_000L) 5_000L
+                    else playingUpcoming.pollDelayMs.coerceIn(15_000L, 60_000L)
+                    delay(waitMs)
+                    if (selected?.let { videoKey(it.url) } != videoKey(playing.url) || shortsMode) break
+                    checkUpcomingNow(playing)
+                }
+            }
+            val playingChatState = activeChatState ?: rememberLiveChat(playing.url, isPlayingLive, playingPostLive, player, active = !minimized)
+            val insets = if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             BoxWithConstraints(insets) {
-                val limits = MiniLimits.of(maxWidth, maxHeight, if (searchState.active || fullscreen) 0.dp else 57.dp)
+                val limits = MiniLimits.of(maxWidth, maxHeight, miniBottomClearance)
                 miniState.limits = limits
                 LaunchedEffect(limits) { miniState.settle(animate = minimized) }
                 val miniWidth = miniState.width.value.dp
                 val miniHeight = miniWidth * 9f / 16f
                 val miniPosition = miniState.position.value
+                val progress = minimizeAnim.value
+                val collapse = collapseOf(progress)
+                val verticalProgress = verticalProgressOf(progress)
                 val frame = PlayerFrameLayout.calculate(
                     maxWidth = maxWidth, maxHeight = maxHeight,
                     screenWidth = screenWidth, screenHeight = screenHeight,
@@ -2692,6 +3761,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     chatState = playingChatState,
                     recovering = refreshingPlaybackKey == videoKey(playing.url),
                     onRetryPlayback = { refreshPlayback(playing, player.currentPosition.coerceAtLeast(0L), true) },
+                    upcoming = playingUpcoming,
+                    checkingUpcoming = checkingUpcoming,
+                    onCheckUpcoming = { scope.launch { checkUpcomingNow(playing) } },
                     channelName = playing.uploaderName, moreVideos = playing.relatedItems.filterIsInstance<StreamInfoItem>().filter { it.url != playing.url }.distinctBy { it.url }.take(12), onMoreVideo = { open(it) },
                     onCast = {
                         // Tanpa Google Cast SDK: buka pengaturan Cast/Smart View sistem untuk mencerminkan layar.
@@ -2718,38 +3790,43 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                             CommentsPanel(fsState, playing, draggable = false, onDismiss = { fsComments = false }, onLink = { openLink(playing, it) }, onChannel = { openChannel(it) }, modifier = panelModifier, showHandle = false)
                         }
                     } else null,
-                    onNext = nextItem(playing)?.let { next -> { openUrl(next.url) } },
-                    onPrevious = queue.indexOfFirst { videoKey(it.url) == videoKey(playing.url) }.let { index -> queue.getOrNull(index - 1) }?.let { previous -> { openUrl(previous.url) } },
+                    onNext = nextItem(playing)?.let { next -> { openUrl(next.url, keepMinimized = minimized) } },
+                    onPrevious = previousQueueItem(queue, videoKey(playing.url), queueLoopMode) { videoKey(it.url) }?.let { previous -> { openUrl(previous.url, keepMinimized = minimized) } },
                     onAutoplay = { autoplay = !autoplay; watchPrefs.edit().putBoolean("autoplay", autoplay).apply() },
                     onSubtitles = {
                         val subtitle = if (trackState.selectedSubtitle != null) null else trackState.lastSubtitle ?: playing.subtitles.firstOrNull { it.isUrl && it.format?.suffix?.lowercase() in listOf("vtt", "ttml", "srt") }
                         trackState.changeSubtitle(player, context, maxVideoHeight, playing, subtitle)
                     },
                     onBack = { back() }, onSettings = { qualityInitialPage = "menu"; showQuality = true }, onFullscreen = { setFullscreen(!fullscreen) },
-                    onExpand = { minimized = false }, onClose = { closePlayer() },
-                    onDrag = { if (fullscreen) dragFullscreenExit(it) else { dragProgress = it } },
-                    onCancelDrag = { if (fullscreen) settleFullscreenExit(leave = false) else { dragProgress = null } },
+                    onExpand = { settleMinimize(false) }, onClose = { closePlayer() },
+                    onDrag = { if (fullscreen) dragFullscreenExit(it) else dragMinimize(it) },
+                    onCancelDrag = { if (fullscreen) settleFullscreenExit(leave = false) else cancelMinimizeDrag() },
                     onRelease = { value, velocity ->
                         if (fullscreen) settleFullscreenExit(leave = swipeCommits(value, velocity))
-                        else {
-                            minimized = swipeCommits(value, velocity)
-                            dragProgress = null
-                        }
+                        else settleMinimize(swipeCommits(value, velocity), velocity, dragTravel.value)
                     })
                 if (minimized && miniState.stashed != 0 && progress > .9f) MiniPlayerHandle(miniState.stashed, wide,
                     Modifier.align(if (miniState.stashed < 0) Alignment.TopStart else Alignment.TopEnd).offset(y = (miniPosition.y.dp + miniHeight / 2 - 54.dp).coerceAtLeast(0.dp))) { miniState.unstash() }
             }
         }
         pendingVideo?.takeIf { !fullscreen }?.let { pending ->
-            BackHandler(enabled = !minimized) { dragProgress = null; minimized = true }
-            if (watchFade < 1f) PendingWatchScreen(pending, watchAlpha = 1f - watchFade, watchOffset = verticalProgress)
-            BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                val limits = MiniLimits.of(maxWidth, maxHeight, if (searchState.active) 0.dp else 57.dp)
+            BackHandler(enabled = !minimized) { settleMinimize(true) }
+            val showPendingWatch by remember { derivedStateOf { watchFadeOf(minimizeAnim.value) < 1f } }
+            if (showPendingWatch) PendingWatchScreen(
+                pending,
+                watchAlpha = { 1f - watchFadeOf(minimizeAnim.value) },
+                watchOffset = { verticalProgressOf(minimizeAnim.value) },
+            )
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+                val limits = MiniLimits.of(maxWidth, maxHeight, miniBottomClearance)
                 miniState.limits = limits
                 LaunchedEffect(limits) { miniState.settle(animate = minimized) }
                 val miniWidth = (miniState.width.value.takeIf { it > 0f } ?: limits.default).dp
                 val miniHeight = miniWidth * 9f / 16f
                 val miniPosition = miniState.position.value
+                val progress = minimizeAnim.value
+                val collapse = collapseOf(progress)
+                val verticalProgress = verticalProgressOf(progress)
                 val frame = PlayerFrameLayout.calculatePending(
                     maxWidth = maxWidth, maxHeight = maxHeight,
                     collapse = collapse, verticalProgress = verticalProgress,
@@ -2767,21 +3844,21 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     pending = pending, minimized = minimized, progress = collapse, miniState = miniState,
                     travelDistance = travel,
                     modifier = Modifier.offset { IntOffset(x.roundToPx(), y.roundToPx()) }.size(width, height),
-                    onMinimize = { dragProgress = null; minimized = true },
-                    onExpand = { minimized = false }, onClose = { closePlayer() },
+                    onMinimize = { settleMinimize(true) },
+                    onExpand = { settleMinimize(false) }, onClose = { closePlayer() },
                     onRetry = { openUrl(pending.url, pending, resumeLocal = pending.resumeLocal, keepMinimized = true) },
-                    onDrag = { dragProgress = it }, onCancelDrag = { dragProgress = null },
-                    onRelease = { value, velocity -> minimized = swipeCommits(value, velocity); dragProgress = null },
+                    onDrag = { dragMinimize(it) }, onCancelDrag = { cancelMinimizeDrag() },
+                    onRelease = { value, velocity -> settleMinimize(swipeCommits(value, velocity), velocity, travel.value) },
                 )
                 if (minimized && miniState.stashed != 0 && progress > .9f) MiniPlayerHandle(miniState.stashed, wide,
                     Modifier.align(if (miniState.stashed < 0) Alignment.TopStart else Alignment.TopEnd)
                         .offset(y = (miniPosition.y.dp + miniHeight / 2 - 54.dp).coerceAtLeast(0.dp))) { miniState.unstash() }
             }
         }
-        Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            OfflineMiniOverlay(bottomBar = if (searchState.active) 0.dp else 57.dp)
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+            OfflineMiniOverlay(bottomBar = miniBottomClearance)
         }
-        if (PlayerSettings.dualModeEnabled && dualWatchOpen && !shortsMode) {
+        if (showingDualWatch) {
             val sec = if (dualController.secondaryAllocated) PlaybackSessionHost.currentSecondaryPlayer() else null
             DualWatchScreen(
                 controller = dualController,
@@ -2825,7 +3902,8 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 onNotificationPreference = { channelId, pref -> setChannelNotificationPref(channelId, pref) },
                 onStartDownload = { info, height, audio -> startDownload(info, height, audio) },
                 onClose = {
-                    dualController.pauseForOverlay(player, PlaybackSessionHost.currentSecondaryPlayer())
+                    saveDualSlotPosition(1)
+                    saveDualSlotPosition(2)
                     dualWatchOpen = false
                 },
             )

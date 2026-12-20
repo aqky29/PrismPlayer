@@ -13,9 +13,12 @@ class HomeFeedStartupTest {
         StreamInfoItem(0, "https://www.youtube.com/watch?v=$id", "Sample $id", StreamType.VIDEO_STREAM)
 
     @Test
-    fun shouldLoadHomeOnStartOnlyWhenCachedEntriesAreEmpty() {
-        assertTrue(shouldLoadHomeOnStart(emptyList()))
-        assertFalse(shouldLoadHomeOnStart(listOf(HomeEntry.Video(sampleItem("dQw4w9WgXcQ")))))
+    fun shouldLoadHomeOnStartRefreshesCachedEntriesOncePerLaunch() {
+        val cached = listOf(HomeEntry.Video(sampleItem("dQw4w9WgXcQ")))
+        assertTrue(shouldLoadHomeOnStart(emptyList(), refreshedSinceLaunch = false))
+        assertTrue(shouldLoadHomeOnStart(emptyList(), refreshedSinceLaunch = true))
+        assertTrue(shouldLoadHomeOnStart(cached, refreshedSinceLaunch = false))
+        assertFalse(shouldLoadHomeOnStart(cached, refreshedSinceLaunch = true))
     }
 
     @Test

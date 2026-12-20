@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- yt_fill_experimental_star_circle_vd_theme_24 dari YouTube 21.46.522: ikon tombol Join / See perks di header channel. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M12,23c6.075,0 11,-4.925 11,-11S18.075,1 12,1 1,5.925 1,12s4.925,11 11,11ZM14.351,8.764 L18.405,9.354a0.6,0.6 0,0 1,0.333 1.023l-2.934,2.86 0.692,4.038a0.6,0.6 0,0 1,-0.87 0.632L12,16l-3.627,1.906a0.6,0.6 0,0 1,-0.87 -0.632l0.693,-4.037 -2.934,-2.86a0.6,0.6 0,0 1,0.333 -1.024l4.054,-0.589 1.813,-3.674a0.6,0.6 0,0 1,1.076 0l1.813,3.674Z"/>
+</vector>

@@ -46,6 +46,9 @@ internal data class SubscriptionState(
     val uncertain: Boolean = false,
     val notificationPreference: NotificationPreference = NotificationPreference.PERSONALIZED,
     val notificationParams: Map<NotificationPreference, String> = emptyMap(),
+    val hasMembership: Boolean = false,
+    val isMember: Boolean = false,
+    val membershipLabel: String? = null,
 )
 
 internal data class SaveState(
@@ -97,6 +100,9 @@ internal data class EngagementSnapshot(
     val saved: Boolean? = null,
     val notificationPreference: NotificationPreference? = null,
     val notificationParams: Map<NotificationPreference, String> = emptyMap(),
+    val hasMembership: Boolean? = null,
+    val isMember: Boolean? = null,
+    val membershipLabel: String? = null,
 )
 
 internal data class NotificationPreferenceRequest(
@@ -147,19 +153,48 @@ internal class EngagementRepository(private val revision: () -> Int = { YouTubeA
             putSave(saveKey, SaveState(saved = snapshot.saved))
         }
         val channelId = snapshot.channelId ?: channelIdHint
-        if (snapshot.subscribed != null && !channelId.isNullOrBlank()) {
+        val hasMembershipUpdate = snapshot.hasMembership != null || snapshot.isMember != null || !snapshot.membershipLabel.isNullOrBlank()
+        if ((snapshot.subscribed != null || hasMembershipUpdate) && !channelId.isNullOrBlank()) {
             val subKey = key(session, channelId)
             val currentSub = subscriptions[subKey]
             val notifPref = snapshot.notificationPreference ?: currentSub?.notificationPreference ?: NotificationPreference.PERSONALIZED
             val mergedParams = if (snapshot.notificationParams.isNotEmpty()) {
                 currentSub?.notificationParams.orEmpty() + snapshot.notificationParams
             } else currentSub?.notificationParams.orEmpty()
-            if (currentSub == null || (!currentSub.pending && currentSub.subscribed == null)) {
-                putSubscription(subKey, SubscriptionState(subscribed = snapshot.subscribed, confirmed = snapshot.subscribed, notificationPreference = notifPref, notificationParams = mergedParams))
-            } else if (currentSub.pending != true) {
+            val mergedHasMembership = (snapshot.hasMembership == true) || (snapshot.isMember == true) || (currentSub?.hasMembership == true)
+            val mergedIsMember = snapshot.isMember ?: (currentSub?.isMember == true)
+            val mergedMembershipLabel = snapshot.membershipLabel?.takeIf { it.isNotBlank() } ?: currentSub?.membershipLabel
+            if (snapshot.subscribed != null && (currentSub == null || (!currentSub.pending && currentSub.subscribed == null))) {
+                putSubscription(subKey, SubscriptionState(
+                    subscribed = snapshot.subscribed,
+                    confirmed = snapshot.subscribed,
+                    notificationPreference = notifPref,
+                    notificationParams = mergedParams,
+                    hasMembership = mergedHasMembership,
+                    isMember = mergedIsMember,
+                    membershipLabel = mergedMembershipLabel
+                ))
+            } else if (currentSub == null) {
+                putSubscription(subKey, SubscriptionState(
+                    notificationPreference = notifPref,
+                    notificationParams = mergedParams,
+                    hasMembership = mergedHasMembership,
+                    isMember = mergedIsMember,
+                    membershipLabel = mergedMembershipLabel
+                ))
+            } else if (!currentSub.pending) {
                 putSubscription(subKey, currentSub.copy(
                     notificationPreference = snapshot.notificationPreference ?: currentSub.notificationPreference,
-                    notificationParams = mergedParams
+                    notificationParams = mergedParams,
+                    hasMembership = mergedHasMembership,
+                    isMember = mergedIsMember,
+                    membershipLabel = mergedMembershipLabel
+                ))
+            } else if (hasMembershipUpdate) {
+                putSubscription(subKey, currentSub.copy(
+                    hasMembership = mergedHasMembership,
+                    isMember = mergedIsMember,
+                    membershipLabel = mergedMembershipLabel
                 ))
             }
         }
@@ -195,15 +230,34 @@ internal class EngagementRepository(private val revision: () -> Int = { YouTubeA
             putSave(saveKey, current.copy(saved = snapshot.saved))
         }
         val channelId = snapshot.channelId ?: channelIdHint
-        if (snapshot.subscribed != null && !channelId.isNullOrBlank()) {
+        val hasMembershipUpdate = snapshot.hasMembership != null || snapshot.isMember != null || !snapshot.membershipLabel.isNullOrBlank()
+        if ((snapshot.subscribed != null || hasMembershipUpdate) && !channelId.isNullOrBlank()) {
             val subKey = key(session, channelId)
             val currentSub = subscriptions[subKey]
             val notifPref = snapshot.notificationPreference ?: currentSub?.notificationPreference ?: NotificationPreference.PERSONALIZED
             val mergedParams = if (snapshot.notificationParams.isNotEmpty()) {
                 currentSub?.notificationParams.orEmpty() + snapshot.notificationParams
             } else currentSub?.notificationParams.orEmpty()
-            if (currentSub?.pending != true && (subscriptionOperations[subKey] ?: 0) == generation.subscription) {
-                putSubscription(subKey, SubscriptionState(subscribed = snapshot.subscribed, confirmed = snapshot.subscribed, notificationPreference = notifPref, notificationParams = mergedParams))
+            val mergedHasMembership = snapshot.hasMembership ?: (snapshot.isMember == true || currentSub?.hasMembership == true)
+            val mergedIsMember = snapshot.isMember ?: (currentSub?.isMember == true)
+            val mergedMembershipLabel = snapshot.membershipLabel?.takeIf { it.isNotBlank() } ?: currentSub?.membershipLabel
+            if (snapshot.subscribed != null && currentSub?.pending != true && (subscriptionOperations[subKey] ?: 0) == generation.subscription) {
+                putSubscription(subKey, SubscriptionState(
+                    subscribed = snapshot.subscribed,
+                    confirmed = snapshot.subscribed,
+                    notificationPreference = notifPref,
+                    notificationParams = mergedParams,
+                    hasMembership = mergedHasMembership,
+                    isMember = mergedIsMember,
+                    membershipLabel = mergedMembershipLabel
+                ))
+            } else if (hasMembershipUpdate) {
+                val base = currentSub ?: SubscriptionState(notificationPreference = notifPref, notificationParams = mergedParams)
+                putSubscription(subKey, base.copy(
+                    hasMembership = mergedHasMembership,
+                    isMember = mergedIsMember,
+                    membershipLabel = mergedMembershipLabel
+                ))
             }
         }
     }
@@ -433,6 +487,17 @@ internal object EngagementSource {
         snapshot
     }
 
+    suspend fun fetchPublicMembership(videoId: String): EngagementSnapshot = withContext(Dispatchers.IO) {
+        require(videoIdPattern.matches(videoId)) { "Invalid video" }
+        val parsed = parse(HomeFeed.publicOrAccountRequest("next", JSONObject().put("videoId", videoId)))
+        EngagementSnapshot(
+            channelId = parsed.channelId,
+            hasMembership = parsed.hasMembership,
+            isMember = if (YouTubeAuth.isLoggedIn) parsed.isMember else false,
+            membershipLabel = parsed.membershipLabel
+        )
+    }
+
     internal fun parse(json: JSONObject): EngagementSnapshot {
         val toggles = HashMap<String, Boolean>()
         val notifParams = HashMap<NotificationPreference, String>()
@@ -497,6 +562,58 @@ internal object EngagementSource {
         var subscribed: Boolean? = null
         var channelId: String? = null
         var notificationPreference: NotificationPreference? = null
+        var hasMembership: Boolean? = null
+        var isMember: Boolean? = null
+        var membershipLabel: String? = null
+
+        fun buttonText(node: JSONObject): String {
+            node.optString("title").takeIf { it.isNotBlank() }?.let { return it.trim() }
+            val textObj = node.optJSONObject("text")
+            textObj?.optString("simpleText")?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+            textObj?.optJSONArray("runs")?.let { runs ->
+                val sb = StringBuilder()
+                for (i in 0 until runs.length()) sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                val joined = sb.toString().trim()
+                if (joined.isNotBlank()) return joined
+            }
+            return accessibilityLabel(node).trim()
+        }
+
+        fun recordMembershipButton(buttonNode: JSONObject) {
+            val renderer = buttonNode.optJSONObject("buttonRenderer")
+                ?: buttonNode.optJSONObject("buttonViewModel")
+                ?: buttonNode
+            val label = buttonText(renderer)
+            val lower = label.lowercase()
+            val targetId = renderer.optString("targetId").lowercase()
+            val hasOffers = renderer.optJSONObject("serviceEndpoint")?.has("ypcGetOffersEndpoint") == true ||
+                renderer.optJSONObject("navigationEndpoint")?.has("modalWithTitleAndButtonRenderer") == true ||
+                renderer.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.has("ypcGetOffersEndpoint") == true
+            val browseParams = renderer.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("params").orEmpty()
+                .ifBlank { renderer.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.optJSONObject("browseEndpoint")?.optString("params").orEmpty() }
+            val browseId = renderer.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                .ifBlank { renderer.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty() }
+            if (channelId == null && browseId.startsWith("UC")) channelId = browseId
+
+            hasMembership = true
+            if (label.isNotBlank()) membershipLabel = label
+
+            val memberLabelMatch = lower.contains("perk") ||
+                lower.contains("upgrade") ||
+                lower.contains("keuntungan") ||
+                lower.contains("tingkatkan") ||
+                lower.contains("manage membership") ||
+                lower.contains("kelola langganan") ||
+                targetId.contains("perk") ||
+                targetId.contains("manage-membership")
+            val joinLabelMatch = lower == "join" || lower.startsWith("join ") || lower == "gabung" || lower.startsWith("gabung ")
+            isMember = when {
+                memberLabelMatch -> true
+                joinLabelMatch || hasOffers -> isMember ?: false
+                browseParams.isNotBlank() -> true
+                else -> isMember ?: false
+            }
+        }
 
         fun sectionKey(section: Int, node: JSONObject) {
             val key = node.optString("stateEntityKey")
@@ -562,6 +679,29 @@ internal object EngagementSource {
                                 }
                             }
                     }
+                    value.optJSONObject("videoOwnerRenderer")?.let { owner ->
+                        if (channelId == null) {
+                            val id = owner.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                            if (id.startsWith("UC")) channelId = id
+                        }
+                        owner.optJSONObject("membershipButton")?.let { recordMembershipButton(it) }
+                        owner.optJSONObject("sponsorButton")?.let { recordMembershipButton(it) }
+                    }
+                    value.optJSONObject("buttonViewModel")?.let { bvm ->
+                        val iconName = bvm.optString("iconName")
+                        val targetId = bvm.optString("targetId")
+                        if (iconName.contains("SPONSOR", ignoreCase = true) ||
+                            targetId.contains("sponsor", ignoreCase = true) ||
+                            targetId.contains("membership", ignoreCase = true)
+                        ) {
+                            recordMembershipButton(bvm)
+                        }
+                    }
+                    value.optJSONObject("metadataBadgeRenderer")?.let { badge ->
+                        if (badge.optString("style") == "BADGE_STYLE_TYPE_MEMBERS_ONLY") {
+                            hasMembership = true
+                        }
+                    }
                     value.keys().forEach { key ->
                         when (key) {
                             "likeButtonViewModel", "likeButton" -> value.optJSONObject(key)?.let { walk(it, 1) }
@@ -589,7 +729,10 @@ internal object EngagementSource {
             subscribed = subscribed,
             channelId = channelId,
             notificationPreference = notificationPreference,
-            notificationParams = notifParams
+            notificationParams = notifParams,
+            hasMembership = hasMembership,
+            isMember = isMember,
+            membershipLabel = membershipLabel
         )
     }
 

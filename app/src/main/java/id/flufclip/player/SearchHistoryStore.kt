@@ -72,6 +72,11 @@ internal class SearchHistoryStore(private val preferences: SharedPreferences) {
         save()
     }
 
+    fun clear() {
+        entries = emptyList()
+        preferences.edit().remove("recent").remove("recent_entries_v2").apply()
+    }
+
     fun entryFor(term: String): SearchHistoryEntry? =
         entries.firstOrNull { it.term.equals(term.trim(), ignoreCase = true) }
 

@@ -73,8 +73,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
@@ -97,8 +101,14 @@ private class ShortsUiState {
     var speed by mutableFloatStateOf(1f)
 }
 
-/** Warna bar progress Shorts: `reel_time_bar_played_color` di APK YouTube 21.43.523 bernilai merah (yt_medium_red). */
-private val ShortsPlayedRed = Color(0xFFFF0000)
+/** Warna bar progress Shorts: `reel_time_bar_played_color` di APK YouTube 21.46.522 = yt_medium_red (#CC0000). */
+private val ShortsPlayedRed = Color(0xFFCC0000)
+
+/** Bayangan teks overlay Shorts (`reel_player_right_cell_shadow*`: #66000000, radius 6, dy 1). */
+private val ShortsTextShadow = Shadow(Color(0x66000000), Offset(0f, 1f), 6f)
+
+/** Tinggi HomeNavigation (56 dp + divider 1 dp) yang menumpuk di bawah Shorts saat dibuka sebagai tab. */
+private val ShortsBottomNavHeight = 57.dp
 
 private class Heart(val id: Long, val pos: Offset, val tilt: Float)
 
@@ -145,10 +155,20 @@ internal fun ShortsScreen(
     var descriptionFor by remember { mutableStateOf<StreamInfo?>(null) }
     var playing by remember { mutableStateOf(player.isPlaying) }
     var buffering by remember { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
+    var playerMediaId by remember(player) { mutableStateOf(player.currentMediaItem?.mediaId) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-            override fun onPlaybackStateChanged(state: Int) { buffering = state == Player.STATE_BUFFERING }
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                playerMediaId = player.currentMediaItem?.mediaId
+            }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                playerMediaId = mediaItem?.mediaId
+            }
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                playerMediaId = player.currentMediaItem?.mediaId
+            }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
@@ -226,11 +246,12 @@ internal fun ShortsScreen(
         if (snapshot != null) Engagement.refresh(videoId, snapshot, revision, generation, channelId)
     }
 
-    FrostedGlassBackdropHost(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
-        val glassBackdrop = LocalFrostedGlassBackdrop.current
-        BoxWithConstraints(Modifier.fillMaxSize().frostedGlassSource(glassBackdrop)) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             // Layar lebar: komentar jadi panel samping (±31% lebar) dan video bergeser ke tengah area kiri, seperti YouTube di tablet.
             val sideComments = isWideWatchLayout(maxWidth, maxHeight)
+            // Tablet (portrait/landscape) atau layar mendatar memakai panggung vertikal 9:16 terpusat agar video tidak ter-zoom penuh.
+            val framedStage = maxWidth >= 600.dp || maxWidth > maxHeight
             val panelWidth = (maxWidth * 0.31f).coerceIn(340.dp, 460.dp)
             val contentEnd by animateDpAsState(if (sideComments && (commentsFor != null || descriptionFor != null)) panelWidth else 0.dp, tween(250), label = "shortsPanelInset")
             Box(Modifier.fillMaxSize().padding(end = contentEnd)) {
@@ -243,8 +264,18 @@ internal fun ShortsScreen(
                         }
                     }
                 } else key(generation) {
+                    val currentItems by rememberUpdatedState(items)
                     val settledCallback by rememberUpdatedState(onSettled)
-                    LaunchedEffect(pagerState) { snapshotFlow { pagerState.settledPage }.collect { settledCallback(it) } }
+                    LaunchedEffect(pagerState) {
+                        snapshotFlow { pagerState.currentPage }.collect { page ->
+                            val pageKey = currentItems.getOrNull(page)?.let { videoKey(it.url) }
+                            val playingKey = player.currentMediaItem?.mediaId
+                            if (playingKey != null && pageKey != null && pageKey != playingKey) {
+                                player.pause()
+                            }
+                            settledCallback(page)
+                        }
+                    }
                     VerticalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize(),
@@ -254,13 +285,16 @@ internal fun ShortsScreen(
                         key = { "${items.getOrNull(it)?.let { item -> videoKey(item.url) }}#$it" },
                     ) { page ->
                         val item = items.getOrNull(page) ?: return@VerticalPager
-                        val settled = pagerState.settledPage == page
+                        val isCurrent = pagerState.currentPage == page
+                        val itemKey = videoKey(item.url)
+                        val showsPlayer = isCurrent && activeKey == itemKey && playerMediaId == itemKey
                         ShortPage(
-                            item = item, settled = settled, info = resolver.info(item.url),
+                            item = item, settled = isCurrent, info = resolver.info(item.url),
                             meta = resolver.meta(item.url),
                             error = resolver.error(item.url),
-                            showsPlayer = settled && activeKey == videoKey(item.url),
-                            player = player, playing = playing, buffering = buffering, userPaused = userPaused,
+                            showsPlayer = showsPlayer,
+                            framedStage = framedStage,
+                            player = player, playing = playing && showsPlayer, buffering = buffering && showsPlayer, userPaused = userPaused,
                             rating = Engagement.rating(videoKey(item.url)).value ?: 0, onRate = rate, onDoubleTapLike = doubleTapLike,
                             onSubscribe = onSubscribe,
                             ui = ui, chrome = chrome,
@@ -274,9 +308,9 @@ internal fun ShortsScreen(
                         )
                     }
                 }
-                // Gradasi atas 96 dp dan bar atas; ikut memudar pada mode bersih.
-                Box(Modifier.fillMaxWidth().height(96.dp).align(Alignment.TopCenter).graphicsLayer { alpha = chrome.value }.background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))))
-                Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth().height(56.dp).graphicsLayer { alpha = chrome.value }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Gradasi atas 96 dp, hitam 40% → transparan (`reel_scrim_shorts_while_top`), dan bar atas; ikut memudar pada mode bersih.
+                Box(Modifier.fillMaxWidth().height(96.dp).align(Alignment.TopCenter).graphicsLayer { alpha = chrome.value }.background(Brush.verticalGradient(listOf(Color(0x66000000), Color.Transparent))))
+                Row(Modifier.align(Alignment.TopCenter).topAndHorizontalSafeInsets().fillMaxWidth().height(56.dp).graphicsLayer { alpha = chrome.value }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (onClose != null) IconButton(onClick = onClose, modifier = Modifier.clip(CircleShape).background(Color(0x66000000))) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = onSearch) { Icon(painterResource(R.drawable.yt_reel_search), "Search", tint = Color.White) }
@@ -320,7 +354,7 @@ internal fun ShortsScreen(
                 }
             }
             if (menuOpen) {
-                val menuItem = items.getOrNull(pagerState.settledPage)
+                val menuItem = items.getOrNull(pagerState.currentPage)
                 val menuLink = menuItem?.let { "https://www.youtube.com/shorts/${videoKey(it.url)}" }
                 ShortsMenuSheet(
                     speed = if (ui.locked) 2f else ui.speed, canAct = menuLink != null, canHide = menuItem != null,
@@ -337,7 +371,7 @@ internal fun ShortsScreen(
                     onNotInterested = {
                         menuItem?.let {
                             onNotInterested(it)
-                            if (pagerState.settledPage < items.lastIndex) scope.launch { pagerState.animateScrollToPage(pagerState.settledPage + 1) }
+                            if (pagerState.currentPage < items.lastIndex) scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                         }
                     },
                     onDismiss = { menuOpen = false },
@@ -358,6 +392,7 @@ private fun ShortPage(
     meta: ShortsMeta?,
     error: String?,
     showsPlayer: Boolean,
+    framedStage: Boolean,
     player: ExoPlayer,
     playing: Boolean,
     buffering: Boolean,
@@ -384,14 +419,32 @@ private fun ShortPage(
     val id = videoKey(item.url)
     var posterFailed by remember(id) { mutableStateOf(false) }
     var firstFrameRendered by remember(id) { mutableStateOf(false) }
+    // Video/poster tegak di-crop memenuhi area video seperti YouTube; yang mendatar atau kotak tetap utuh (fit).
+    var portrait by remember(id) { mutableStateOf(true) }
+    var posterPortrait by remember(id) { mutableStateOf(true) }
     DisposableEffect(player, showsPlayer, id) {
         if (!showsPlayer) {
             firstFrameRendered = false
             return@DisposableEffect onDispose {}
         }
+        if (player.currentMediaItem?.mediaId == id) {
+            player.videoSize.let { if (it.width > 0 && it.height > 0) portrait = it.height > it.width }
+        }
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                firstFrameRendered = true
+                if (player.currentMediaItem?.mediaId == id) {
+                    firstFrameRendered = true
+                }
+            }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (player.currentMediaItem?.mediaId == id && videoSize.width > 0 && videoSize.height > 0) {
+                    portrait = videoSize.height > videoSize.width
+                }
+            }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (mediaItem?.mediaId != id) {
+                    firstFrameRendered = false
+                }
             }
         }
         player.addListener(listener)
@@ -406,16 +459,55 @@ private fun ShortPage(
     val haptic = LocalHapticFeedback.current
     val showSpinner = settled && error == null && (info == null || (showsPlayer && buffering))
     val showPaused = showsPlayer && userPaused && !playing && error == null && !showSpinner
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // Area video di antara status bar dan bilah navigasi, seperti player Shorts YouTube (video tidak masuk ke bawah status bar).
+    val videoArea = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)
+        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)).padding(bottom = ShortsBottomNavHeight)
+    val actionsColumn: @Composable (Modifier) -> Unit = { actionModifier ->
+        Column(actionModifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Kolom aksi Shorts: Like, Comments, Save, Share, Audio track. Lebar 64 dp menempel ke tepi kanan
+            // (`reel_player_right_dyn_bar_width`); tombol 48 dp + jarak 12 dp = 60 dp antar pusat, seperti di YouTube.
+            val likeState = info?.let { Engagement.rating(videoKey(it.url)) }
+            ShortsAction(if (rating == 1) R.drawable.yt_shorts_modern_like_on else R.drawable.yt_shorts_modern_like, if (info != null && info.likeCount >= 0) formatCount((info.likeCount + (likeState?.likeDelta ?: 0)).coerceAtLeast(0)) + if (likeState?.uncertain == true) "?" else "" else "Like", "Like", tint = Color.White) { info?.let { onRate(it, 1) } }
+            ShortsAction(R.drawable.yt_shorts_modern_comment, commentCount?.let { formatCount(it.toLong()) } ?: "Comments", "Comments", tint = Color.White) { info?.let(onComments) }
+            ShortsAction(R.drawable.yt_w_save, "Save", "Save", tint = Color.White) { info?.let { onSave(videoKey(it.url)) } }
+            ShortsAction(R.drawable.yt_shorts_modern_share, "Share", "Share", tint = Color.White) { info?.let(onShare) }
+            // Pivot thumbnail audio di pojok kanan bawah aksi
+            if (meta?.audioThumbnail != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x33FFFFFF))
+                        .clickable { if (info != null) onDescription(info) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = meta.audioThumbnail,
+                        contentDescription = "Audio track",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+    val stageContent: @Composable BoxScope.(Boolean) -> Unit = { actionsOutside ->
+        val mediaModifier = if (framedStage) Modifier.fillMaxSize() else videoArea
         if (showsPlayer) AndroidView(
             factory = { LayoutInflater.from(it).inflate(R.layout.shorts_player_view, null, false) as PlayerView },
-            update = { it.player = player }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize(),
+            update = {
+                it.player = player
+                it.resizeMode = if (portrait && !framedStage) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            },
+            onRelease = { it.player = null }, modifier = mediaModifier,
         )
         // Poster veil di atas SurfaceView untuk mencegah lubang hitam sebelum frame pertama ter-render
         if (!showsPlayer || !firstFrameRendered) {
             AsyncImage(
                 model = "https://i.ytimg.com/vi/$id/${if (posterFailed) "hqdefault" else "frame0"}.jpg", contentDescription = null,
-                contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(), onError = { posterFailed = true },
+                contentScale = if (posterPortrait && !framedStage) ContentScale.Crop else ContentScale.Fit, modifier = mediaModifier, onError = { posterFailed = true },
+                onSuccess = { state -> state.painter.intrinsicSize.let { if (it.width > 0f && it.height > 0f) posterPortrait = it.height > it.width } },
             )
         }
         // Lapisan interaksi: ketuk, ketuk dua kali, dan tahan (di bawah semua tombol, jadi tombol tetap menang di area mereka).
@@ -432,9 +524,30 @@ private fun ShortPage(
             // Tahan di tengah = perintah tahan dari server di YouTube (membuka deskripsi), bukan 2x.
             onHoldCenter = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); info?.let(onDescription) },
         ))
-        // Gradasi bawah 220 dp.
-        Box(Modifier.fillMaxWidth().height(220.dp).align(Alignment.BottomCenter).graphicsLayer { alpha = chrome.value }.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))))
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().graphicsLayer { alpha = chrome.value }.padding(start = 12.dp, end = 78.dp, bottom = 92.dp)) {
+        // Gradasi bawah 160 dp, transparan → hitam 40% (`reel_scrim_shorts_while_bottom`), tepat di atas bilah navigasi;
+        // di bawahnya hitam 40% rata (tertutup bilah navigasi saat Shorts dibuka sebagai tab).
+        if (framedStage) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(160.dp).graphicsLayer { alpha = chrome.value }.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000)))))
+        } else {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().graphicsLayer { alpha = chrome.value }) {
+                Box(Modifier.fillMaxWidth().height(160.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x66000000)))))
+                Box(Modifier.fillMaxWidth().background(Color(0x66000000)).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)).height(ShortsBottomNavHeight))
+            }
+        }
+        // Scrim jeda hitam 40% (`reel_scrim_static_color_gradient_medium`) di bawah footer dan kolom aksi, seperti urutan
+        // `reel_player_paused_state` di bawah `reel_video_interactions` di YouTube: tombol dan teks tidak ikut redup.
+        AnimatedVisibility(showPaused, enter = fadeIn(tween(120)), exit = fadeOut(tween(200)), modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+        }
+        val footerModifier = if (framedStage) {
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().graphicsLayer { alpha = chrome.value }
+                .padding(start = 16.dp, end = if (actionsOutside) 16.dp else 78.dp, bottom = 16.dp)
+        } else {
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().graphicsLayer { alpha = chrome.value }
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(start = 16.dp, end = 78.dp, bottom = ShortsBottomNavHeight + 16.dp)
+        }
+        Column(footerModifier) {
             // Chip Sumber Remix / Video Asal (bila Short ini adalah klip / remix dari video panjang)
             if (meta?.sourceVideoId != null) {
                 Row(
@@ -471,7 +584,7 @@ private fun ShortPage(
                         val handle = Regex("/(@[\\w.-]+)").find(info.uploaderUrl.orEmpty())?.groupValues?.get(1)
                         handle ?: info.uploaderName.orEmpty().let { if (it.isNotBlank() && !it.startsWith("@")) "@$it" else it }
                     }
-                    Avatar(channelAvatar, info.uploaderName, 36, Modifier.clickable(enabled = !info.uploaderUrl.isNullOrBlank()) { onChannel(info.uploaderUrl) })
+                    Avatar(channelAvatar, info.uploaderName, YtAvatarSize.COZY.intDp, Modifier.clickable(enabled = !info.uploaderUrl.isNullOrBlank()) { onChannel(info.uploaderUrl) })
                     Text(
                         channelLabel,
                         Modifier.weight(1f, fill = false).clickable(enabled = !info.uploaderUrl.isNullOrBlank()) { onChannel(info.uploaderUrl) }.padding(start = 8.dp, end = 8.dp),
@@ -479,7 +592,8 @@ private fun ShortPage(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(shadow = ShortsTextShadow),
                     )
                     if (channelId != null) {
                         Box(
@@ -502,7 +616,7 @@ private fun ShortPage(
                     }
                 }
                 // Ketuk judul membuka deskripsi (`reelTitleOnClickCommand` = showEngagementPanelEndpoint, tag structured-description).
-                Text(info.name, Modifier.padding(top = 10.dp).clickable { onDescription(info) }, color = Color.White, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(info.name, Modifier.padding(top = 10.dp).clickable { onDescription(info) }, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.copy(shadow = ShortsTextShadow))
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0x33FFFFFF)))
@@ -535,37 +649,25 @@ private fun ShortPage(
             }
             if (feedMessage != null) Text(feedMessage, Modifier.padding(top = 8.dp).clickable(onClick = onRetryMore), color = Color.White, style = MaterialTheme.typography.labelMedium)
         }
-        Column(Modifier.align(Alignment.BottomEnd).graphicsLayer { alpha = chrome.value }.padding(end = 8.dp, bottom = 96.dp).width(64.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            // Kolom aksi Shorts: Like, Comments, Save, Share, Audio track
-            val likeState = info?.let { Engagement.rating(videoKey(it.url)) }
-            ShortsAction(if (rating == 1) R.drawable.yt_shorts_modern_like_on else R.drawable.yt_shorts_modern_like, if (info != null && info.likeCount >= 0) formatCount((info.likeCount + (likeState?.likeDelta ?: 0)).coerceAtLeast(0)) + if (likeState?.uncertain == true) "?" else "" else "Like", "Like", tint = Color.White) { info?.let { onRate(it, 1) } }
-            ShortsAction(R.drawable.yt_shorts_modern_comment, commentCount?.let { formatCount(it.toLong()) } ?: "Comments", "Comments", tint = Color.White) { info?.let(onComments) }
-            ShortsAction(R.drawable.yt_w_save, "Save", "Save", tint = Color.White) { info?.let { onSave(videoKey(it.url)) } }
-            ShortsAction(R.drawable.yt_shorts_modern_share, "Share", "Share", tint = Color.White) { info?.let(onShare) }
-            // Pivot thumbnail audio di pojok kanan bawah aksi
-            if (meta?.audioThumbnail != null) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x33FFFFFF))
-                        .clickable { if (info != null) onDescription(info) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AsyncImage(
-                        model = meta.audioThumbnail,
-                        contentDescription = "Audio track",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+        if (!actionsOutside) {
+            val inlineActionsModifier = if (framedStage) {
+                Modifier.align(Alignment.BottomEnd).graphicsLayer { alpha = chrome.value }.padding(bottom = 20.dp).width(64.dp)
+            } else {
+                Modifier.align(Alignment.BottomEnd).graphicsLayer { alpha = chrome.value }
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(bottom = ShortsBottomNavHeight + 20.dp).width(64.dp)
             }
+            actionsColumn(inlineActionsModifier)
         }
-        if (showsPlayer) ShortsProgress(player, playing, ui, showPaused, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
-        // Keadaan jeda: scrim tipis di seluruh halaman dan ikon putar 96 dp yang muncul/menghilang dengan animasi.
-        AnimatedVisibility(showPaused, enter = fadeIn(tween(120)), exit = fadeOut(tween(200)), modifier = Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().background(Color(0x33000000)))
+        val progressModifier = if (framedStage) {
+            Modifier.align(Alignment.BottomCenter)
+        } else {
+            Modifier.align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(bottom = ShortsBottomNavHeight)
         }
+        if (showsPlayer) ShortsProgress(player, playing, ui, showPaused, progressModifier)
+        // Keadaan jeda: ikon putar 96 dp di atas semua lapisan, muncul/menghilang dengan animasi.
         AnimatedVisibility(showPaused, enter = fadeIn(tween(120)) + scaleIn(tween(160), initialScale = .8f), exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 1.15f), modifier = Modifier.align(Alignment.Center)) {
             Box(Modifier.size(96.dp).clip(CircleShape).background(Color(0x66000000)), contentAlignment = Alignment.Center) { PlayerGlyph("pause", Modifier.size(44.dp)) }
         }
@@ -577,9 +679,12 @@ private fun ShortPage(
         }
         if (showsPlayer && (ui.holding || ui.locked)) SpeedChip(
             onClick = { ui.locked = false },
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
+            modifier = if (framedStage) Modifier.align(Alignment.TopCenter).padding(top = 12.dp) else Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
         )
-        if (showsPlayer && ui.holding) SpeedHint(ui.locked, ui.pulled, Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp))
+        if (showsPlayer && ui.holding) SpeedHint(
+            ui.locked, ui.pulled,
+            if (framedStage) Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp) else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 36.dp),
+        )
         if (showsPlayer && ui.scrubbing) {
             val duration = player.duration.coerceAtLeast(0L)
             Text(
@@ -593,6 +698,48 @@ private fun ShortPage(
             TextButton(onClick = onRetryItem) { Text("Try again", color = Color.White) }
         }
         else if (showSpinner) CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), color = Color.White, strokeWidth = 2.dp)
+    }
+    if (framedStage) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                )
+                .padding(bottom = ShortsBottomNavHeight)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val cardWidth = minOf(maxWidth, maxHeight * (9f / 16f)).coerceAtLeast(0.dp)
+            val cardHeight = minOf(maxHeight, cardWidth * (16f / 9f)).coerceAtLeast(0.dp)
+            val actionsOutside = maxWidth >= cardWidth + 76.dp
+            Row(verticalAlignment = Alignment.Bottom) {
+                Box(
+                    Modifier
+                        .size(cardWidth, cardHeight)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black),
+                ) {
+                    stageContent(actionsOutside)
+                }
+                if (actionsOutside) {
+                    actionsColumn(
+                        Modifier
+                            .padding(start = 12.dp, bottom = 8.dp)
+                            .graphicsLayer { alpha = chrome.value }
+                            .width(64.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            stageContent(false)
+        }
     }
 }
 
@@ -656,7 +803,7 @@ private fun SpeedHint(locked: Boolean, pulled: Boolean, modifier: Modifier = Mod
 }
 
 /**
- * Bar progress 2 dp dengan margin horizontal 8 dp. Area sentuh 32 dp di tepi bawah: geser horizontal untuk scrub
+ * Bar progress 2 dp: selebar layar saat diputar, margin horizontal 8 dp saat jeda/scrub. Area sentuh 32 dp di tepi bawah: geser horizontal untuk scrub
  * (pemutar dijeda selama menggeser, seek saat dilepas); bar menebal dan cap waktu tampil di tengah halaman.
  */
 @Composable
@@ -665,15 +812,19 @@ private fun ShortsProgress(player: ExoPlayer, playing: Boolean, ui: ShortsUiStat
     var seekDuration by remember { mutableLongStateOf(0L) }
     var seekable by remember { mutableStateOf(false) }
     var resume by remember { mutableStateOf(false) }
-    LaunchedEffect(playing) {
-        while (true) {
+    LaunchedEffect(player, playing) {
+        fun sync() {
             if (!ui.scrubbing) {
                 val duration = player.duration
                 seekDuration = duration.coerceAtLeast(0L)
                 seekable = player.isCurrentMediaItemSeekable
                 fraction = if (duration > 0) (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
             }
-            if (playing) withFrameNanos { } else delay(250)
+        }
+        sync()
+        while (playing) {
+            delay(250L)
+            sync()
         }
     }
     val finish: (Boolean) -> Unit = { commit ->
@@ -722,13 +873,15 @@ private fun ShortsProgress(player: ExoPlayer, playing: Boolean, ui: ShortsUiStat
     ) {
         // Saat jeda atau scrub bar naik sedikit supaya titik penggeser tidak tertutup bilah navigasi.
         val lift by animateDpAsState(if (paused || ui.scrubbing) 6.dp else 0.dp, tween(120), label = "shortsBarLift")
-        // YouTube menyembunyikan bar merah saat video sedang diputar tanpa disentuh; bar (dengan titik) baru tampil saat jeda atau scrub.
-        // Area sentuh 32 dp di bawah tetap aktif, jadi menggeser dari tepi bawah tetap bisa men-scrub.
-        if (paused || ui.scrubbing) Box(
-            Modifier.fillMaxWidth().padding(bottom = lift).padding(horizontal = 8.dp).height(barHeight).clip(RoundedCornerShape(50)).background(Color(0x4DFFFFFF))
-                .drawBehind { drawRect(ShortsPlayedRed, size = Size(size.width * (if (ui.scrubbing) ui.scrubFraction else fraction), size.height)) },
+        // Saat diputar: bar tipis selebar layar, track putih 25% dan played putih 78% (diukur dari screenshot YouTube).
+        // Saat jeda atau scrub: bar merah dengan titik, margin 8 dp, track `reel_time_bar_empty_color`.
+        val active = paused || ui.scrubbing
+        Box(
+            Modifier.fillMaxWidth().padding(bottom = lift).padding(horizontal = if (active) 8.dp else 0.dp).height(barHeight).clip(RoundedCornerShape(50))
+                .background(if (active) Color(0xFF909090) else Color(0x40FFFFFF))
+                .drawBehind { drawRect(if (active) ShortsPlayedRed else Color(0xC8FFFFFF), size = Size(size.width * (if (ui.scrubbing) ui.scrubFraction else fraction), size.height)) },
         )
-        if (paused || ui.scrubbing) Canvas(Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 8.dp)) {
+        if (active) Canvas(Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 8.dp)) {
             val x = size.width * (if (ui.scrubbing) ui.scrubFraction else fraction)
             drawCircle(ShortsPlayedRed, radius = (if (ui.scrubbing) 7.dp else 5.dp).toPx(), center = Offset(x, size.height - lift.toPx() - barHeight.toPx() / 2f))
         }
@@ -794,9 +947,9 @@ private fun ShortsSheetRow(label: String, value: String?, icon: Int?, enabled: B
 
 @Composable
 private fun ShortsAction(icon: Int, label: String, description: String, tint: Color? = Color.White, enabled: Boolean = true, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(painterResource(icon), description, Modifier.size(32.dp), tint = tint ?: Color.Unspecified)
-        Text(label, Modifier.padding(top = 3.dp), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    Column(Modifier.fillMaxWidth().heightIn(min = YtStandardTouchTarget).clickable(enabled = enabled, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(painterResource(icon), description, Modifier.size(24.dp), tint = tint ?: Color.Unspecified)
+        Text(label, Modifier.padding(top = 4.dp), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, style = LocalTextStyle.current.copy(shadow = ShortsTextShadow, lineHeight = 16.sp))
     }
 }
 

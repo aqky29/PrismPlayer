@@ -174,7 +174,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (pipSupported && pipEligible()) runCatching { enterPictureInPictureMode(pipParams()) }
+        if (PlayerSettings.pipEnabled && pipSupported && pipEligible()) runCatching { enterPictureInPictureMode(pipParams()) }
     }
     private fun pauseNonFocusedDualPlayer() {
         if (!PlayerSettings.dualModeEnabled) return
@@ -206,11 +206,18 @@ class MainActivity : ComponentActivity() {
             OfflinePlaybackBridge.pause()
         }
         super.onStop()
-        pauseNonFocusedDualPlayer()
         val keepOnline = PlayerSettings.backgroundPlayback &&
             (backgroundPlaybackEligible() || PlaybackSessionHost.keepForegroundDuringTransition)
+        val keepDualMix = keepOnline && PlayerSettings.dualModeEnabled && PlayerSettings.dualAudioPolicy == "mix"
+        if (!keepDualMix) {
+            pauseNonFocusedDualPlayer()
+        }
         if (keepOnline) {
             PlaybackSessionHost.setVideoTrackDisabled(pipPlayer, true)
+            if (keepDualMix) {
+                PlaybackSessionHost.setVideoTrackDisabled(PlaybackSessionHost.currentOnlinePlayer(), true)
+                PlaybackSessionHost.setVideoTrackDisabled(PlaybackSessionHost.currentSecondaryPlayer(), true)
+            }
         } else {
             pipPlayer?.pause()
         }
@@ -237,6 +244,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableFlufEdgeToEdge()
         incomingVideo = intent.getStringExtra("open_video")
         YouTubeAuth.init(applicationContext)
         PlayerSettings.load(applicationContext)

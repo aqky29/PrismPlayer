@@ -29,12 +29,20 @@ internal enum class PlaylistSortOrder(val label: String) {
     NAME("A-Z")
 }
 
+internal data class PendingChannel(
+    val url: String,
+    val name: String? = null,
+    val avatarUrl: String? = null,
+)
+
 /**
  * State untuk halaman penjelajahan channel dan playlist.
  */
 @Stable
 internal class BrowseState {
     var channel by mutableStateOf<ChannelPage?>(null)
+    var pendingChannel by mutableStateOf<PendingChannel?>(null)
+    val isChannelOpen: Boolean get() = channel != null || pendingChannel != null
     var channelTab by mutableStateOf(ChannelTabs.VIDEOS)
     var channelSort by mutableStateOf(ChannelSortOrder.LATEST)
     var channelAccessFilter by mutableStateOf(ChannelAccessFilter.ALL)
@@ -51,12 +59,37 @@ internal class BrowseState {
     var playlist by mutableStateOf<PlaylistInfo?>(null)
     var playlistItems by mutableStateOf<List<InfoItem>>(emptyList())
     var next by mutableStateOf<Page?>(null)
+    var channelContinuationToken by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+
+    fun startChannelLoading(pending: PendingChannel) {
+        playlist = null
+        playlistItems = emptyList()
+        channel = null
+        pendingChannel = pending
+        channelHomeShelves = emptyList()
+        channelPosts = emptyList()
+        channelPostsNextToken = null
+        channelSearchActive = false
+        channelSearchQuery = ""
+        channelSearchSubmitted = ""
+        channelSearchResults = emptyList()
+        channelSearchLoading = false
+        channelSort = ChannelSortOrder.LATEST
+        channelAccessFilter = ChannelAccessFilter.ALL
+        playlistSort = PlaylistSortOrder.RECENT
+        channelTab = ChannelTabs.VIDEOS
+        channelItems = emptyList()
+        next = null
+        channelContinuationToken = null
+        error = null
+    }
 
     fun openChannelPage(page: ChannelPage) {
         playlist = null
         playlistItems = emptyList()
+        pendingChannel = null
         channel = page
         val shelves = page.uiData?.homeShelves.orEmpty()
         channelHomeShelves = shelves
@@ -73,7 +106,20 @@ internal class BrowseState {
         channelTab = if (shelves.isNotEmpty()) VideoRepository.TAB_HOME else ChannelTabs.VIDEOS
         channelItems = page.videos
         next = null
+        channelContinuationToken = null
         error = null
+    }
+
+    fun updateChannelPage(updated: ChannelPage) {
+        if (channel?.info?.id == updated.info.id) {
+            channel = updated
+        }
+    }
+
+    fun clearChannel() {
+        closeChannelSearch()
+        channel = null
+        pendingChannel = null
     }
 
     fun submitChannelSearch(query: String, scope: CoroutineScope) {
@@ -92,15 +138,15 @@ internal class BrowseState {
         scope.launch {
             try {
                 val results = VideoRepository.searchChannel(page, clean)
-                if (channel == page && channelSearchSubmitted == clean) {
+                if (channel?.info?.id == page.info.id && channelSearchSubmitted == clean) {
                     channelSearchResults = results
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (channel == page) error = "Failed to search channel: ${e.message ?: "try again"}"
+                if (channel?.info?.id == page.info.id) error = "Failed to search channel: ${e.message ?: "try again"}"
             } finally {
-                if (channel == page) channelSearchLoading = false
+                if (channel?.info?.id == page.info.id) channelSearchLoading = false
             }
         }
     }
@@ -123,7 +169,9 @@ internal class BrowseState {
         val page = channel ?: return
         if (pageLoading) return
         channelTab = filter
+        channelSort = ChannelSortOrder.LATEST
         channelAccessFilter = ChannelAccessFilter.ALL
+        channelContinuationToken = null
         onPageError(null)
         if (filter == VideoRepository.TAB_HOME) {
             next = null
@@ -133,7 +181,7 @@ internal class BrowseState {
             scope.launch {
                 try {
                     val shelves = HomeFeed.fetchChannelHomeShelves(page.info.id, homeParams)
-                    if (channel == page && channelTab == filter) {
+                    if (channel?.info?.id == page.info.id && channelTab == filter) {
                         channelHomeShelves = shelves
                         error = null
                     }
@@ -155,7 +203,7 @@ internal class BrowseState {
             scope.launch {
                 try {
                     val result = VideoRepository.channelPostsPage(page, null)
-                    if (channel == page && channelTab == filter) {
+                    if (channel?.info?.id == page.info.id && channelTab == filter) {
                         channelPosts = result.posts
                         channelPostsNextToken = result.nextToken
                         error = null
@@ -176,7 +224,7 @@ internal class BrowseState {
         scope.launch {
             try {
                 val result = VideoRepository.channelTabPage(page, filter)
-                if (channel == page && channelTab == filter) {
+                if (channel?.info?.id == page.info.id && channelTab == filter) {
                     channelItems = result.items
                     next = result.next
                     error = null
@@ -191,10 +239,74 @@ internal class BrowseState {
         }
     }
 
+    fun selectChannelSort(
+        order: ChannelSortOrder,
+        scope: CoroutineScope,
+        pageLoading: Boolean,
+        onPageLoading: (Boolean) -> Unit,
+        onPageError: (String?) -> Unit
+    ) {
+        val page = channel ?: return
+        val tab = channelTab
+        if (tab != ChannelTabs.VIDEOS && tab != ChannelTabs.LIVESTREAMS && tab != ChannelTabs.SHORTS) {
+            channelSort = order
+            return
+        }
+        if (pageLoading || (channelSort == order && channelItems.isNotEmpty())) return
+        channelSort = order
+        channelItems = emptyList()
+        next = null
+        channelContinuationToken = null
+        onPageError(null)
+        onPageLoading(true)
+        scope.launch {
+            try {
+                if (order == ChannelSortOrder.LATEST) {
+                    val result = VideoRepository.channelTabPage(page, tab)
+                    if (channel?.info?.id == page.info.id && channelTab == tab && channelSort == order) {
+                        channelItems = result.items
+                        next = result.next
+                        error = null
+                    }
+                } else {
+                    val tabParams = when (tab) {
+                        ChannelTabs.VIDEOS -> page.uiData?.videosTabParams
+                        ChannelTabs.SHORTS -> page.uiData?.shortsTabParams
+                        ChannelTabs.LIVESTREAMS -> page.uiData?.liveTabParams
+                        else -> null
+                    }
+                    val sorted = HomeFeed.fetchChannelTabSorted(page.info.id, tab, tabParams, order)
+                    if (channel?.info?.id == page.info.id && channelTab == tab && channelSort == order) {
+                        if (sorted != null) {
+                            channelItems = sorted.items
+                            channelContinuationToken = sorted.nextToken
+                        } else {
+                            val fallback = VideoRepository.channelTabPage(page, tab)
+                            if (channel?.info?.id == page.info.id && channelTab == tab && channelSort == order) {
+                                channelItems = fallback.items
+                                next = fallback.next
+                            }
+                        }
+                        error = null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (channel?.info?.id == page.info.id && channelTab == tab && channelSort == order) {
+                    onPageError("Failed to sort videos: ${e.message ?: "try again"}")
+                }
+            } finally {
+                onPageLoading(false)
+            }
+        }
+    }
+
     fun loadMoreBrowse(scope: CoroutineScope) {
         val currentPlaylist = playlist
         val currentChannel = channel
         val currentTab = channelTab
+        val currentSort = channelSort
         if (loading) return
         if (currentPlaylist == null && currentChannel != null && currentTab == VideoRepository.TAB_POSTS) {
             val postToken = channelPostsNextToken ?: return
@@ -203,7 +315,7 @@ internal class BrowseState {
             scope.launch {
                 try {
                     val result = VideoRepository.channelPostsPage(currentChannel, postToken)
-                    if (channel != currentChannel || channelTab != currentTab) return@launch
+                    if (channel?.info?.id != currentChannel.info.id || channelTab != currentTab) return@launch
                     val old = channelPosts
                     val merged = (old + result.posts).distinctBy { it.postId }
                     channelPosts = merged
@@ -218,12 +330,34 @@ internal class BrowseState {
             }
             return
         }
+        val sortToken = if (currentPlaylist == null && currentChannel != null) channelContinuationToken else null
+        if (sortToken != null && currentChannel != null) {
+            loading = true
+            error = null
+            scope.launch {
+                try {
+                    val result = HomeFeed.fetchChannelTabContinuation(sortToken, currentChannel.info.id)
+                    if (channel?.info?.id != currentChannel.info.id || channelTab != currentTab || channelSort != currentSort) return@launch
+                    val old = channelItems
+                    val merged = (old + result.items).distinctBy { it.url }
+                    channelItems = merged
+                    channelContinuationToken = if (merged.size == old.size) null else result.nextToken
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = "Failed to load next page: ${e.message ?: "try again"}"
+                } finally {
+                    loading = false
+                }
+            }
+            return
+        }
         val next = next ?: return
         loading = true; error = null
         scope.launch {
             try {
                 val result = if (currentPlaylist != null) VideoRepository.morePlaylist(currentPlaylist.url, next) else if (currentChannel != null) VideoRepository.moreChannelTab(currentChannel, currentTab, next) else return@launch
-                if (playlist != currentPlaylist || channel != currentChannel || channelTab != currentTab) return@launch
+                if (playlist != currentPlaylist || channel?.info?.id != currentChannel?.info?.id || channelTab != currentTab || channelSort != currentSort) return@launch
                 val old = if (currentPlaylist != null) playlistItems else channelItems
                 val merged = (old + result.items).distinctBy { it.url }
                 if (currentPlaylist != null) playlistItems = merged else channelItems = merged

@@ -143,7 +143,16 @@ internal data class DownloadChoice(val url: String, val height: Int, val audio: 
 @Composable internal fun DownloadDialog(info: StreamInfo, onDismiss: () -> Unit, download: (Int, Boolean) -> Unit) {
     val context = LocalContext.current
     val options = remember(info) { buildDownloadQualityOptions(info) }
-    var choice by remember(info.url, options) { mutableIntStateOf(options.firstOrNull()?.height ?: 0) }
+    val initialHeight = remember(options, PlayerSettings.defaultDownloadHeight) {
+        val preferred = PlayerSettings.defaultDownloadHeight
+        when {
+            preferred == -1 -> options.firstOrNull { it.height == -1 }?.height
+            preferred == 0 -> options.firstOrNull { it.height == 0 }?.height
+            else -> options.firstOrNull { it.height == preferred }?.height
+                ?: options.filter { it.height in 1..preferred }.maxByOrNull { it.height }?.height
+        } ?: options.firstOrNull()?.height ?: 0
+    }
+    var choice by remember(info.url, options, initialHeight) { mutableIntStateOf(initialHeight) }
     val listHeight = (LocalConfiguration.current.screenHeightDp - 310).coerceIn(72, 300).dp
     ModalBottomSheet(
         onDismissRequest = onDismiss,

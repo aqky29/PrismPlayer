@@ -309,10 +309,9 @@ internal fun FeedTopBar(
                             tint = TextPrimary,
                         )
                     }
-                    DropdownMenu(
+                    FlufMenu(
                         expanded = filterMenuOpen,
                         onDismissRequest = { filterMenuOpen = false },
-                        modifier = Modifier.background(SurfaceElevated),
                     ) {
                         Text(
                             text = "Search filter",
@@ -375,10 +374,9 @@ internal fun FeedTopBar(
                     ) {
                         Icon(Icons.Default.MoreVert, "Channel options", tint = TextPrimary)
                     }
-                    DropdownMenu(
+                    FlufMenu(
                         expanded = channelMenuOpen,
                         onDismissRequest = { channelMenuOpen = false },
-                        modifier = Modifier.background(SurfaceElevated)
                     ) {
                         DropdownMenuItem(
                             text = { Text("Share channel", color = TextPrimary) },

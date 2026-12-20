@@ -1,12 +1,22 @@
 package id.flufclip.player
 
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,9 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
@@ -32,7 +45,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -41,7 +56,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlin.math.roundToInt
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
@@ -89,6 +108,24 @@ internal fun DualWatchScreen(
         }
     }
 
+    val activity = context as? Activity
+    val paneFullscreenActive = model.fullscreenSlot != null
+    DisposableEffect(activity, paneFullscreenActive) {
+        if (activity != null && paneFullscreenActive) {
+            val insetsController = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        onDispose {
+            if (activity != null && paneFullscreenActive) {
+                WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
     LaunchedEffect(primaryPlayer, secondaryPlayer) {
         controller.syncAudio(primaryPlayer, secondaryPlayer)
     }
@@ -125,6 +162,18 @@ internal fun DualWatchScreen(
         )
     }
 
+    fun previousInSlot(slotId: Int) {
+        controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer())
+        controller.previousInSlot(
+            slotId = slotId,
+            context = context,
+            scope = scope,
+            maxVideoHeight = maxVideoHeight,
+            primary = primaryPlayer,
+            secondaryProvider = { PlaybackSessionHost.obtainSecondaryPlayer(context) },
+        )
+    }
+
     @Composable
     fun renderPane(slotId: Int, paneFullscreen: Boolean, wide: Boolean, paneModifier: Modifier) {
         val slot = model.slotOf(slotId)
@@ -136,12 +185,13 @@ internal fun DualWatchScreen(
             focused = model.focusedSlot == slotId,
             wide = wide,
             paneFullscreen = paneFullscreen,
-            maxVideoHeight = maxVideoHeight,
+            maxVideoHeight = controller.effectiveHeightFor(slotId, maxVideoHeight),
             autoplay = autoplay,
             onAutoplayChange = onAutoplayChange,
             onSetMaxVideoHeight = onSetMaxVideoHeight,
             onFocus = { controller.focusSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
             onToggleMute = { controller.toggleAudioForSlot(slotId, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
+            onVolumeChange = { vol -> controller.setVolume(slotId, vol, primaryPlayer, PlaybackSessionHost.currentSecondaryPlayer()) },
             onLockSlot = { locked -> model.setLocked(slotId, locked) },
             onToggleFullscreen = {
                 model.updateFullscreenSlot(if (model.fullscreenSlot == slotId) null else slotId)
@@ -152,6 +202,7 @@ internal fun DualWatchScreen(
                 if (slot.item != null || slot.info != null) retrySlot(slotId) else onPickVideoForSlot(slotId)
             },
             onSelectRelated = { related -> loadIntoSlot(slotId, related) },
+            onPrevious = if (controller.canGoBack(slotId)) { { previousInSlot(slotId) } } else null,
             onOpenChannel = onOpenChannel,
             onOpenLink = onOpenLink,
             onShareVideo = onShareVideo,
@@ -170,8 +221,7 @@ internal fun DualWatchScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .then(if (model.fullscreenSlot == null) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier),
     ) {
         val wide = isWideWatchLayout(maxWidth, maxHeight)
         val fsSlot = model.fullscreenSlot
@@ -354,12 +404,14 @@ private fun DualWatchPane(
     onSetMaxVideoHeight: (Int) -> Unit,
     onFocus: () -> Unit,
     onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
     onLockSlot: (Boolean) -> Unit,
     onToggleFullscreen: () -> Unit,
     onClose: () -> Unit,
     onPickVideo: () -> Unit,
     onRetry: () -> Unit,
     onSelectRelated: (StreamInfoItem) -> Unit,
+    onPrevious: (() -> Unit)?,
     onOpenChannel: (String) -> Unit,
     onOpenLink: (StreamInfo, String) -> Unit,
     onShareVideo: (StreamInfo) -> Unit,
@@ -448,6 +500,10 @@ private fun DualWatchPane(
             subscriptionUncertain = subscriptionState?.uncertain == true,
             notificationPreference = subscriptionState?.notificationPreference ?: NotificationPreference.PERSONALIZED,
             onNotificationPreference = { pref -> channelId?.let { onNotificationPreference(it, pref) } },
+            hasMembership = subscriptionState?.hasMembership == true,
+            isMember = subscriptionState?.isMember == true,
+            membershipLabel = subscriptionState?.membershipLabel,
+            onMembership = { onOpenChannel(streamInfo.uploaderUrl.orEmpty()) },
         )
     }
 
@@ -571,12 +627,11 @@ private fun DualWatchPane(
                         onDispose { slotPlayer.removeListener(listener) }
                     }
 
-                    AndroidView(
+                    if (info != null && slot.error == null) AndroidView(
                         factory = { ctx ->
-                            LayoutInflater.from(ctx).inflate(R.layout.floating_player, null) as PlayerView
+                            LayoutInflater.from(ctx).inflate(R.layout.dual_player, null) as PlayerView
                         },
                         update = { view ->
-                            view.useController = false
                             if (view.player !== slotPlayer) view.player = slotPlayer
                         },
                         onRelease = { view ->
@@ -647,7 +702,7 @@ private fun DualWatchPane(
                         PlayerControlsOverlay(
                             player = slotPlayer,
                             playing = playing,
-                            buffering = buffering,
+                            buffering = buffering || slot.recovering,
                             fullscreen = paneFullscreen,
                             title = info?.name ?: slot.item?.name.orEmpty(),
                             isLive = isLive,
@@ -684,7 +739,7 @@ private fun DualWatchPane(
                                 onFocus()
                                 onToggleFullscreen()
                             },
-                            onPrevious = null,
+                            onPrevious = onPrevious?.let { prev -> { onFocus(); prev() } },
                             onNext = related.firstOrNull()?.let { next -> { onSelectRelated(next) } },
                             hasChat = hasChat,
                             showChatOverlay = activePanel == "chat",
@@ -753,7 +808,39 @@ private fun DualWatchPane(
                     }
                 }
 
-                if (slot.error != null && !slot.loading) {
+                if (slot.recovering && !slot.loading) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Menghubungkan ulang...",
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Coba sekarang",
+                            color = CallToActionBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable(onClick = onRetry),
+                        )
+                    }
+                }
+
+                if (slot.error != null && !slot.loading && !slot.recovering) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -807,32 +894,13 @@ private fun DualWatchPane(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                     if (hasMedia && slotPlayer != null) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (slot.muted) Accent.copy(alpha = 0.6f)
-                                    else Color.Black.copy(alpha = 0.6f),
-                                )
-                                .clickable(onClick = onToggleMute)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (slot.muted) Icons.AutoMirrored.Filled.VolumeOff
-                                else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = if (slot.muted) "Unmute Screen ${slot.id}" else "Mute Screen ${slot.id}",
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = if (slot.muted) "Mute" else "Audio",
-                                color = Color.White,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        DualVolumePill(
+                            slotId = slot.id,
+                            muted = slot.muted,
+                            volume = slot.volume,
+                            onToggleMute = onToggleMute,
+                            onVolumeChange = onVolumeChange,
+                        )
                     }
                 }
             }
@@ -1057,7 +1125,7 @@ private fun DualWatchPane(
                 onSetMaxVideoHeight(height)
                 if (trackState.quality == null && trackState.qualityMode == "auto") {
                     slotPlayer.trackSelectionParameters = slotPlayer.trackSelectionParameters.buildUpon()
-                        .setMaxVideoSize(Int.MAX_VALUE, height)
+                        .setMaxVideoSize(Int.MAX_VALUE, if (slot.id == 2) minOf(height, 720) else height)
                         .build()
                 }
             },
@@ -1090,3 +1158,272 @@ private fun DualWatchPane(
 }
 
 private fun slotAccent(slotId: Int): Color = if (slotId == 2) Tab2Color else Tab1Color
+
+/**
+ * Kontrol audio per-screen bergaya YouTube web desktop: ikon speaker untuk mute/unmute cepat,
+ * dan ketuk label persentase untuk membuka slider horizontal 0–100% secara independen per video.
+ */
+@Composable
+private fun DualVolumePill(
+    slotId: Int,
+    muted: Boolean,
+    volume: Float,
+    onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+) {
+    var expanded by remember(slotId) { mutableStateOf(false) }
+    var dragging by remember(slotId) { mutableStateOf(false) }
+    var interactionTick by remember(slotId) { mutableIntStateOf(0) }
+    val effectiveVolume = if (muted) 0f else volume.coerceIn(0f, 1f)
+    val percent = (effectiveVolume * 100f).roundToInt()
+
+    LaunchedEffect(expanded, dragging, interactionTick) {
+        if (expanded && !dragging) {
+            delay(3200L)
+            expanded = false
+        }
+    }
+
+    val volumeIcon = when {
+        effectiveVolume <= 0.005f -> Icons.AutoMirrored.Filled.VolumeOff
+        effectiveVolume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+    val currentOnVolumeChange by rememberUpdatedState(onVolumeChange)
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (muted) Accent.copy(alpha = 0.65f)
+                else Color.Black.copy(alpha = if (expanded) 0.78f else 0.62f),
+            )
+            .then(
+                if (expanded) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                else Modifier
+            )
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable {
+                    onToggleMute()
+                    interactionTick++
+                }
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = volumeIcon,
+                contentDescription = if (muted) "Unmute Screen $slotId" else "Mute Screen $slotId",
+                tint = Color.White,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+            exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(96.dp)
+                    .height(24.dp)
+                    .padding(horizontal = 6.dp)
+                    .pointerInput(slotId) {
+                        detectTapGestures { offset ->
+                            val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            currentOnVolumeChange(fraction)
+                            interactionTick++
+                        }
+                    }
+                    .pointerInput(slotId) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                dragging = true
+                                val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                currentOnVolumeChange(fraction)
+                            },
+                            onDragEnd = {
+                                dragging = false
+                                interactionTick++
+                            },
+                            onDragCancel = {
+                                dragging = false
+                                interactionTick++
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                currentOnVolumeChange(fraction)
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cy = size.height / 2f
+                    val trackStroke = 3.dp.toPx()
+                    val thumbRadius = if (dragging) 6.dp.toPx() else 5.dp.toPx()
+                    val fillX = (size.width * effectiveVolume).coerceIn(0f, size.width)
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.30f),
+                        start = Offset(0f, cy),
+                        end = Offset(size.width, cy),
+                        strokeWidth = trackStroke,
+                        cap = StrokeCap.Round,
+                    )
+                    if (fillX > 0f) {
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(0f, cy),
+                            end = Offset(fillX, cy),
+                            strokeWidth = trackStroke,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    drawCircle(
+                        color = Color.White,
+                        radius = thumbRadius,
+                        center = Offset(fillX, cy),
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable {
+                    expanded = !expanded
+                    interactionTick++
+                }
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (muted || percent == 0) "Mute" else "$percent%",
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DualMiniBar(
+    slot1: DualTabSlotState,
+    slot2: DualTabSlotState,
+    primaryPlayer: ExoPlayer,
+    secondaryPlayer: ExoPlayer?,
+    onOpen: () -> Unit,
+    onTogglePlay: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth().background(Background)) {
+        HorizontalDivider(thickness = 1.dp, color = Color(0xFF272727))
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DualMiniChip(
+                slot = slot1,
+                player = primaryPlayer,
+                onOpen = onOpen,
+                onTogglePlay = { onTogglePlay(1) },
+                modifier = Modifier.weight(1f),
+            )
+            DualMiniChip(
+                slot = slot2,
+                player = secondaryPlayer,
+                onOpen = onOpen,
+                onTogglePlay = { onTogglePlay(2) },
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "2x Watch",
+                color = CallToActionBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpen)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DualMiniChip(
+    slot: DualTabSlotState,
+    player: ExoPlayer?,
+    onOpen: () -> Unit,
+    onTogglePlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
+    var videoHeight by remember(player) { mutableIntStateOf(player?.videoSize?.height ?: 0) }
+
+    DisposableEffect(player) {
+        if (player == null) return@DisposableEffect onDispose {}
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoHeight = videoSize.height
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
+    Row(
+        modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Surface)
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(slotAccent(slot.id)))
+        if (slot.info != null && slot.error == null && player != null) {
+            Box(
+                Modifier.size(24.dp).clip(CircleShape).clickable(onClick = onTogglePlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (playing) "Pause Screen ${slot.id}" else "Play Screen ${slot.id}",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        val empty = slot.info == null && slot.item == null
+        Text(
+            text = if (empty) {
+                "Screen ${slot.id} kosong"
+            } else {
+                listOfNotNull(videoHeight.takeIf { it > 0 }?.let { "${it}p" }, slot.info?.name ?: slot.item?.name)
+                    .joinToString(" · ")
+            },
+            color = if (empty) TextSecondary else TextPrimary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}

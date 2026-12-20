@@ -34,7 +34,7 @@ internal fun HistoryVideoMenu(video: WatchedVideo, actions: HistoryActions, comp
                 tint = androidx.compose.ui.graphics.Color(0xFFCCCCCC)
             )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        FlufMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(text = { Text("Cast screen") }, leadingIcon = { Icon(painterResource(R.drawable.yt_cast), null) }, onClick = { open = false; actions.castScreen() })
             DropdownMenuItem(text = { Text("Play next in queue") }, leadingIcon = { Icon(painterResource(R.drawable.yt_history_queue_next), null) }, onClick = { open = false; actions.queue(video, true) })
             DropdownMenuItem(text = { Text("Play last in queue") }, leadingIcon = { Icon(painterResource(R.drawable.yt_history_queue_last), null) }, onClick = { open = false; actions.queue(video, false) })

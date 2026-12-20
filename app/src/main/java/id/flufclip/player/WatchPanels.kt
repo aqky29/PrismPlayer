@@ -1,9 +1,14 @@
 package id.flufclip.player
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +16,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,19 +38,32 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
@@ -52,6 +72,7 @@ import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.fromHtml
@@ -249,7 +270,17 @@ private fun rememberInlineEmojiContent(usedEmojis: Map<String, String>, sizeSp: 
         }
     }
 
-@Composable internal fun RichText(html: String, onLink: (String) -> Unit, modifier: Modifier = Modifier, collapsedLines: Int = Int.MAX_VALUE, fontSize: Int = 14, emojis: Map<String, String> = emptyMap()) {
+@Composable internal fun RichText(
+    html: String,
+    onLink: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    collapsedLines: Int = Int.MAX_VALUE,
+    fontSize: Int = 14,
+    emojis: Map<String, String> = emptyMap(),
+    selectable: Boolean = false,
+    expandButtonPill: Boolean = false,
+    readMoreMuted: Boolean = false,
+) {
     val latestOnLink by rememberUpdatedState(onLink)
     val (text, usedEmojis) = remember(html, emojis) {
         val base = AnnotatedString.fromHtml(html, linkStyles = TextLinkStyles(SpanStyle(color = LinkBlue)),
@@ -260,23 +291,57 @@ private fun rememberInlineEmojiContent(usedEmojis: Map<String, String>, sizeSp: 
     var expanded by remember(html) { mutableStateOf(false) }
     var overflow by remember(html) { mutableStateOf(false) }
     Column(modifier) {
-        Text(text, inlineContent = inlineContent, color = Color.White, fontSize = fontSize.sp, lineHeight = (fontSize + 6).sp, maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
-            overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
+        val body: @Composable () -> Unit = {
+            Text(
+                text,
+                inlineContent = inlineContent,
+                color = Color.White,
+                fontSize = fontSize.sp,
+                lineHeight = (fontSize + 6).sp,
+                maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow }
+            )
+        }
+        if (selectable) SelectionContainer { body() } else body()
+
         if (overflow || expanded) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(vertical = 6.dp, horizontal = 2.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(
-                    if (expanded) "Show less" else "Read more",
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+            if (expandButtonPill) {
+                val pillInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp)
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .raisedWatchAction(interaction = pillInteraction)
+                        .clickable(interactionSource = pillInteraction, indication = LocalIndication.current) {
+                            expanded = !expanded
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (expanded) "Show less" else "See more",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = if (readMoreMuted) 28.dp else 40.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { expanded = !expanded }
+                        .padding(vertical = if (readMoreMuted) 3.dp else 6.dp, horizontal = 2.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        if (expanded) "Show less" else "Read more",
+                        color = if (readMoreMuted) Muted else TextPrimary,
+                        fontSize = if (readMoreMuted) 13.5.sp else 13.sp,
+                        fontWeight = if (readMoreMuted) FontWeight.Medium else FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
@@ -286,7 +351,9 @@ private fun rememberInlineEmojiContent(usedEmojis: Map<String, String>, sizeSp: 
 
 /** YouTube engagement panel: drag handle, title row with close button, divider; dragging the header down dismisses it. */
 @Composable internal fun EngagementPanel(title: String, subtitle: String?, draggable: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier,
-    navigation: (@Composable () -> Unit)? = null, showHandle: Boolean = true, titleWeight: FontWeight = FontWeight.Bold, content: @Composable ColumnScope.() -> Unit) {
+    navigation: (@Composable () -> Unit)? = null, showHandle: Boolean = true, titleWeight: FontWeight = FontWeight.Bold,
+    /** Tombol tambahan di kiri tombol tutup (mis. urutkan komentar post). */
+    actions: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     var panelHeight by remember { mutableIntStateOf(0) }
@@ -301,7 +368,7 @@ private fun rememberInlineEmojiContent(usedEmojis: Map<String, String>, sizeSp: 
                 } else offset.animateTo(0f)
             }
         })
-    Column(modifier.onSizeChanged { panelHeight = it.height }.offset { IntOffset(0, offset.value.roundToInt()) }.clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(Background)) {
+    Column(modifier.onSizeChanged { panelHeight = it.height }.offset { IntOffset(0, offset.value.roundToInt()) }.clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(Background)) {
         Column(drag) {
             if (showHandle) Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(40.dp, 4.dp).clip(RoundedCornerShape(50)).background(DragHandleInk)) }
             Row(Modifier.fillMaxWidth().padding(start = if (navigation == null) 16.dp else 4.dp, end = 4.dp, top = if (showHandle) 4.dp else 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -309,6 +376,7 @@ private fun rememberInlineEmojiContent(usedEmojis: Map<String, String>, sizeSp: 
                 Text(title, color = TextPrimary, fontSize = 20.sp, fontWeight = titleWeight)
                 subtitle?.let { Text(it, color = Muted, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp)) }
                 Spacer(Modifier.weight(1f))
+                actions?.invoke()
                 IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Close", tint = TextPrimary) }
             }
         }
@@ -323,6 +391,53 @@ private fun rememberInlineEmojiContent(usedEmojis: Map<String, String>, sizeSp: 
  * Kartu komentar di bawah deskripsi. Seperti YouTube: label "Comments" + jumlah dan cuplikan komentar.
  * Dapat ditampilkan dalam carousel horizontal bersama komentar lain, live chat replay, atau daftar bab.
  */
+@Composable
+private fun CommentInputBoxRow() {
+    val profile = YouTubeAuth.profile
+    val displayName = profile.name.takeIf { it.isNotBlank() }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (YouTubeAuth.isLoggedIn && (!profile.avatarUrl.isNullOrBlank() || displayName != null)) {
+            Avatar(profile.avatarUrl, displayName, 24)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF3A3A3A)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Person,
+                    contentDescription = null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .padding(start = 10.dp)
+                .weight(1f)
+                .height(30.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFF2B2B2B))
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                text = "Comment...",
+                color = Muted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 @Composable
 private fun CommentTeaserRow(comment: CommentsInfoItem) {
     val preview = plainText(comment.commentText)
@@ -441,12 +556,19 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
     modifier: Modifier = Modifier
 ) {
     val hasChapters = chapters.isNotEmpty()
+    val commentsDisabled = comments.info?.isCommentsDisabled == true
+    val hasCommentPreview = comments.items.isNotEmpty()
 
-    val pages = remember(showReplayChat, hasChapters) {
+    val pages = remember(showReplayChat, hasChapters, commentsDisabled, hasCommentPreview) {
         buildList {
-            add(0) // 1. Comments (Top comment preview)
-            if (hasChapters) add(-2) // 2. Chapters (Key moments)
-            if (showReplayChat) add(-1) // 3. Replay chat (Live chat replay)
+            if (!commentsDisabled) {
+                add(-3) // 1. Comment input box (comment_input_box_carousel_item)
+                if (hasCommentPreview) add(0) // 2. Top comment teaser (comment_teaser_carousel_item)
+            } else {
+                add(0)
+            }
+            if (hasChapters) add(-2) // Chapters (Key moments)
+            if (showReplayChat) add(-1) // Replay chat (Live chat replay)
         }
     }
 
@@ -503,11 +625,11 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
                                 val distance = kotlin.math.abs(pagerState.currentPage + pagerState.currentPageOffsetFraction - i)
                                 (1f - distance).coerceIn(0f, 1f)
                             }
-                            val width = androidx.compose.ui.unit.lerp(4.dp, 10.dp, fraction)
+                            val width = androidx.compose.ui.unit.lerp(5.dp, 12.dp, fraction)
                             val color = androidx.compose.ui.graphics.lerp(Color(0xFF717171), Color.White, fraction)
                             Box(
                                 Modifier
-                                    .size(width = width, height = 4.dp)
+                                    .size(width = width, height = 5.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(color)
                             )
@@ -535,6 +657,7 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
             ) { pageIdx ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
                     when (val item = pages.getOrElse(pageIdx) { 0 }) {
+                        -3 -> CommentInputBoxRow()
                         -1 -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -607,6 +730,82 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
     }
 }
 
+private val ThreadLineColor = Color(0xFF3A3A3A)
+private val CommentActionInk = Color(0xFFE5E5E5)
+
+private data class ReplyThreadNode(
+    val comment: CommentsInfoItem,
+    val depth: Int,
+    val hasMoreAtDepth0: Boolean,
+    val hasSubReplies: Boolean,
+    val hasMoreAtDepth1: Boolean,
+)
+
+private fun normalizedCommentHandle(name: String?): String? {
+    val clean = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return if (clean.startsWith("@")) clean.lowercase() else "@${clean.lowercase()}"
+}
+
+private fun buildReplyThreadNodes(replies: List<CommentsInfoItem>): List<ReplyThreadNode> {
+    if (replies.isEmpty()) return emptyList()
+    val depths = IntArray(replies.size)
+    var lastDepth0Handle: String? = null
+    for (i in replies.indices) {
+        val reply = replies[i]
+        val text = plainText(reply.commentText).trimStart().lowercase()
+        val handle = normalizedCommentHandle(reply.uploaderName)
+        val targetsPrev = lastDepth0Handle != null &&
+            text.startsWith(lastDepth0Handle) &&
+            (text.length == lastDepth0Handle.length || text[lastDepth0Handle.length].isWhitespace())
+        if (targetsPrev) {
+            depths[i] = 1
+        } else {
+            depths[i] = 0
+            lastDepth0Handle = handle
+        }
+    }
+    val hasMoreDepth0 = BooleanArray(replies.size)
+    var seenDepth0After = false
+    for (i in replies.lastIndex downTo 0) {
+        hasMoreDepth0[i] = seenDepth0After
+        if (depths[i] == 0) seenDepth0After = true
+    }
+    return replies.indices.map { i ->
+        val d = depths[i]
+        val nextDepth = depths.getOrNull(i + 1)
+        ReplyThreadNode(
+            comment = replies[i],
+            depth = d,
+            hasMoreAtDepth0 = hasMoreDepth0[i],
+            hasSubReplies = d == 0 && nextDepth == 1,
+            hasMoreAtDepth1 = d == 1 && nextDepth == 1,
+        )
+    }
+}
+
+private val CompactCommentTimeRegex = Regex("""^(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago(\s*\(edited\))?$""", RegexOption.IGNORE_CASE)
+
+private fun compactCommentTime(date: DateWrapper?, fallback: String?): String? {
+    val raw = fallback?.trim()?.takeIf { it.isNotEmpty() }
+    val edited = raw?.contains("(edited)", ignoreCase = true) == true
+    val base = relativeTime(date, raw) ?: raw ?: return null
+    val candidate = if (edited && !base.contains("(edited)", ignoreCase = true)) "$base (edited)" else base
+    val match = CompactCommentTimeRegex.matchEntire(candidate.trim()) ?: return candidate
+    val num = match.groupValues[1]
+    val unit = when (match.groupValues[2].lowercase()) {
+        "second" -> "s"
+        "minute" -> "m"
+        "hour" -> "h"
+        "day" -> "d"
+        "week" -> "w"
+        "month" -> "mo"
+        "year" -> "y"
+        else -> match.groupValues[2]
+    }
+    val suffix = match.groupValues[3]
+    return "${num}${unit} ago$suffix"
+}
+
 @Composable internal fun CommentsPanel(state: CommentsState, info: StreamInfo, draggable: Boolean, onDismiss: () -> Unit, onLink: (String) -> Unit, onChannel: (String) -> Unit, modifier: Modifier = Modifier, showCount: Boolean = true,
     /** Balasan yang sedang dibuka; bisa diberikan dari luar agar ketuk di luar panel dapat kembali ke daftar komentar. */
     threadState: MutableState<CommentsInfoItem?> = remember(state) { mutableStateOf<CommentsInfoItem?>(null) },
@@ -617,7 +816,7 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
     val creatorAvatar = info.uploaderAvatars.lastOrNull()?.url
     val parent = thread
     if (parent != null) {
-        EngagementPanel("Replies", null, draggable, onDismiss, modifier, navigation = { IconButton(onClick = { thread = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to comments") } }, showHandle = showHandle) {
+        EngagementPanel("Replies", null, draggable, onDismiss, modifier, navigation = { IconButton(onClick = { thread = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to comments", tint = TextPrimary) } }, showHandle = showHandle) {
             RepliesList(state, parent, info, creatorAvatar, onLink, onChannel)
         }
         return
@@ -627,10 +826,10 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
         val listState = rememberLazyListState()
         val nearEnd by remember { derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= listState.layoutInfo.totalItemsCount - 3 } == true } }
         LaunchedEffect(nearEnd, state.next) { if (nearEnd && state.next != null && state.error == null) state.loadMore() }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
             if (state.info?.isCommentsDisabled == true) item { PanelMessage("Comments are turned off.") }
             items(state.items, key = { it.commentId ?: it.hashCode().toString() }) { comment ->
-                CommentRow(comment, info, creatorAvatar, avatarSize = 32, onLink = onLink, onChannel = onChannel, onReplies = { thread = comment })
+                CommentRow(comment, info, creatorAvatar, avatarSize = 28, onLink = onLink, onChannel = onChannel, onReplies = { thread = comment })
             }
             if (!state.loading && state.info?.isCommentsDisabled == false && state.items.isEmpty() && state.error == null) item { PanelMessage("No comments yet.") }
             if (state.loading) item { PanelSpinner() }
@@ -662,16 +861,32 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
         }
     }
     LaunchedEffect(parent) { load() }
+    val nodes = remember(replies) { buildReplyThreadNodes(replies) }
     val listState = rememberLazyListState()
     val nearEnd by remember { derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= listState.layoutInfo.totalItemsCount - 3 } == true } }
     LaunchedEffect(nearEnd, next) { if (nearEnd && next != null && error == null && replies.isNotEmpty()) load() }
-    LazyColumn(Modifier.fillMaxWidth(), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
-        item {
-            Column(Modifier.background(Color(0xFF1A1A1A))) { CommentRow(parent, info, creatorAvatar, avatarSize = 32, onLink = onLink, onChannel = onChannel, onReplies = null, expandedByDefault = true) }
-            HorizontalDivider(color = PanelLine)
+    LazyColumn(Modifier.fillMaxWidth(), state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
+        item(key = "parent:${parent.commentId ?: parent.hashCode()}") {
+            CommentRow(
+                comment = parent,
+                info = info,
+                creatorAvatar = creatorAvatar,
+                avatarSize = 28,
+                onLink = onLink,
+                onChannel = onChannel,
+                onReplies = null,
+                expandedByDefault = true,
+                drawParentTrunkDown = nodes.isNotEmpty() || loading,
+            )
         }
-        items(replies, key = { it.commentId ?: it.hashCode().toString() }) { reply ->
-            CommentRow(reply, info, creatorAvatar, avatarSize = 24, onLink = onLink, onChannel = onChannel, onReplies = null, modifier = Modifier.padding(start = 40.dp))
+        items(nodes, key = { it.comment.commentId ?: it.comment.hashCode().toString() }) { node ->
+            ReplyThreadRow(
+                node = node,
+                info = info,
+                creatorAvatar = creatorAvatar,
+                onLink = onLink,
+                onChannel = onChannel,
+            )
         }
         if (loading) item { PanelSpinner() }
         error?.let { message -> item { PanelError(message) { load() } } }
@@ -679,109 +894,325 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
     }
 }
 
-@Composable private fun CommentRow(comment: CommentsInfoItem, info: StreamInfo, creatorAvatar: String?, avatarSize: Int, onLink: (String) -> Unit, onChannel: (String) -> Unit,
-    onReplies: (() -> Unit)?, modifier: Modifier = Modifier, expandedByDefault: Boolean = false) {
+@Composable private fun ReplyThreadRow(
+    node: ReplyThreadNode,
+    info: StreamInfo,
+    creatorAvatar: String?,
+    onLink: (String) -> Unit,
+    onChannel: (String) -> Unit,
+) {
+    val startIndent = if (node.depth == 0) 46.dp else 74.dp
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                val x0 = 28.dp.toPx()
+                val x1 = 57.dp.toPx()
+                val avatarCenterY = 21.dp.toPx()
+                val avatarBottomY = 36.dp.toPx()
+                val curveR = 12.dp.toPx()
+
+                if (node.depth == 0) {
+                    val branchEndX = 42.dp.toPx()
+                    val branchPath = Path().apply {
+                        moveTo(x0, 0f)
+                        lineTo(x0, (avatarCenterY - curveR).coerceAtLeast(0f))
+                        quadraticTo(x0, avatarCenterY, (x0 + curveR).coerceAtMost(branchEndX), avatarCenterY)
+                        lineTo(branchEndX, avatarCenterY)
+                    }
+                    drawPath(branchPath, color = ThreadLineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    if (node.hasMoreAtDepth0) {
+                        drawLine(ThreadLineColor, Offset(x0, (avatarCenterY - curveR).coerceAtLeast(0f)), Offset(x0, size.height), stroke)
+                    }
+                    if (node.hasSubReplies) {
+                        drawLine(ThreadLineColor, Offset(x1, avatarBottomY), Offset(x1, size.height), stroke)
+                    }
+                } else {
+                    if (node.hasMoreAtDepth0) {
+                        drawLine(ThreadLineColor, Offset(x0, 0f), Offset(x0, size.height), stroke)
+                    }
+                    val branchEndX = 70.dp.toPx()
+                    val subPath = Path().apply {
+                        moveTo(x1, 0f)
+                        lineTo(x1, (avatarCenterY - curveR).coerceAtLeast(0f))
+                        quadraticTo(x1, avatarCenterY, (x1 + curveR).coerceAtMost(branchEndX), avatarCenterY)
+                        lineTo(branchEndX, avatarCenterY)
+                    }
+                    drawPath(subPath, color = ThreadLineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    if (node.hasMoreAtDepth1) {
+                        drawLine(ThreadLineColor, Offset(x1, (avatarCenterY - curveR).coerceAtLeast(0f)), Offset(x1, size.height), stroke)
+                    }
+                }
+            }
+    ) {
+        CommentRow(
+            comment = node.comment,
+            info = info,
+            creatorAvatar = creatorAvatar,
+            avatarSize = 22,
+            onLink = onLink,
+            onChannel = onChannel,
+            onReplies = null,
+            startPadding = startIndent,
+            topPadding = 10.dp,
+            bottomPadding = 10.dp,
+        )
+    }
+}
+
+@Composable private fun CommentRow(
+    comment: CommentsInfoItem,
+    info: StreamInfo,
+    creatorAvatar: String?,
+    avatarSize: Int,
+    onLink: (String) -> Unit,
+    onChannel: (String) -> Unit,
+    onReplies: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    expandedByDefault: Boolean = false,
+    drawParentTrunkDown: Boolean = false,
+    startPadding: androidx.compose.ui.unit.Dp = 14.dp,
+    topPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    bottomPadding: androidx.compose.ui.unit.Dp = 12.dp,
+) {
+    val context = LocalContext.current
     val channelUrl = comment.uploaderUrl?.takeIf { it.isNotBlank() }
     val rawAvatar = comment.uploaderAvatars.lastOrNull()?.url ?: VideoRepository.commentAvatar(comment.commentId)
     val avatarUrl = rememberAvatarUrl(rawAvatar, channelUrl)
-    Row(modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp)) {
-        Box(
-            Modifier
-                .clip(CircleShape)
-                .clickable(enabled = channelUrl != null) { channelUrl?.let(onChannel) }
-        ) { Avatar(avatarUrl, comment.uploaderName, avatarSize) }
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            if (comment.isPinned) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
-                PinGlyph(Modifier.size(12.dp))
-                Text("Pinned by ${info.uploaderName ?: "creator"}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val name = comment.uploaderName.orEmpty()
-                if (comment.isChannelOwner) {
-                    Text(
-                        name,
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF3F3F3F))
-                            .clickable(enabled = channelUrl != null) { channelUrl?.let(onChannel) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                } else {
-                    Text(
-                        name,
-                        fontSize = 12.sp,
-                        color = Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(enabled = channelUrl != null) { channelUrl?.let(onChannel) }
-                            .padding(vertical = 2.dp)
-                    )
+    val replyCount = comment.replyCount
+    val showRepliesLink = onReplies != null && comment.replies != null && replyCount != 0
+    var menuOpen by remember(comment.commentId) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                val x = startPadding.toPx() + (avatarSize.dp.toPx() / 2f)
+                val startY = topPadding.toPx() + avatarSize.dp.toPx() + 4.dp.toPx()
+                if (drawParentTrunkDown && size.height > startY) {
+                    drawLine(ThreadLineColor, Offset(x, startY), Offset(x, size.height), stroke)
+                } else if (showRepliesLink && size.height > startY + 12.dp.toPx()) {
+                    val endY = size.height - 20.dp.toPx()
+                    val endX = startPadding.toPx() + avatarSize.dp.toPx() + 6.dp.toPx()
+                    val r = 12.dp.toPx().coerceAtMost((endY - startY).coerceAtLeast(0f))
+                    val path = Path().apply {
+                        moveTo(x, startY)
+                        lineTo(x, endY - r)
+                        quadraticTo(x, endY, (x + r).coerceAtMost(endX), endY)
+                        lineTo(endX, endY)
+                    }
+                    drawPath(path, color = ThreadLineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
-                if (comment.isUploaderVerified) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Verified",
-                        tint = Muted,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
-                relativeTime(comment.uploadDate, comment.textualUploadDate)?.let { Text(" · $it", fontSize = 12.sp, color = Muted, maxLines = 1) }
             }
-            val commentEmojis = remember(comment.commentId) { VideoRepository.commentEmojis(comment.commentId) }
-            RichText(richHtml(comment.commentText), onLink, Modifier.padding(top = 2.dp), collapsedLines = if (expandedByDefault) Int.MAX_VALUE else 5, emojis = commentEmojis)
-            val likes = comment.likeCount.takeIf { it > 0 }?.let { formatCount(it.toLong()) } ?: comment.textualLikeCount?.takeIf { it.isNotBlank() && it != "0" }
-            if (likes != null || onReplies != null || comment.isHeartedByUploader) {
+            .padding(
+                start = startPadding,
+                end = 10.dp,
+                top = topPadding,
+                bottom = if (showRepliesLink) 2.dp else bottomPadding,
+            )
+    ) {
+        Row(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .clickable(enabled = channelUrl != null) { channelUrl?.let(onChannel) }
+            ) { Avatar(avatarUrl, comment.uploaderName, avatarSize) }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                if (comment.isPinned) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                    PinGlyph(Modifier.size(12.dp))
+                    Text("Pinned by ${info.uploaderName ?: "creator"}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
+                }
                 Row(
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    likes?.let { count ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Outlined.ThumbUp, contentDescription = "Likes", modifier = Modifier.size(14.dp), tint = Muted)
-                            Text(count, fontSize = 12.sp, color = Muted)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val name = comment.uploaderName.orEmpty()
+                        if (comment.isChannelOwner) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(TextPrimary)
+                                    .clickable(enabled = channelUrl != null) { channelUrl?.let(onChannel) }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    name,
+                                    color = Background,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (comment.isUploaderVerified) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Verified",
+                                        tint = Background,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                name,
+                                fontSize = 12.5.sp,
+                                color = Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable(enabled = channelUrl != null) { channelUrl?.let(onChannel) },
+                            )
+                            if (comment.isUploaderVerified) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Verified",
+                                    tint = Muted,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                        compactCommentTime(comment.uploadDate, comment.textualUploadDate)?.let {
+                            Text(" • $it", fontSize = 12.5.sp, color = Muted, maxLines = 1)
                         }
                     }
-                    if (onReplies != null) {
-                        IconButton(onClick = onReplies, modifier = Modifier.size(44.dp)) {
-                            ReplyGlyph(Modifier.size(16.dp))
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { menuOpen = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = "More options",
+                                tint = Muted,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
+                        FlufMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Copy comment", color = TextPrimary) },
+                                onClick = {
+                                    menuOpen = false
+                                    val body = plainText(comment.commentText)
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("comment", body))
+                                    Toast.makeText(context, "Comment copied", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            if (channelUrl != null) {
+                                DropdownMenuItem(
+                                    text = { Text("View channel", color = TextPrimary) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onChannel(channelUrl)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                val commentEmojis = remember(comment.commentId) { VideoRepository.commentEmojis(comment.commentId) }
+                RichText(
+                    html = richHtml(comment.commentText),
+                    onLink = onLink,
+                    modifier = Modifier.padding(top = 4.dp, end = 6.dp),
+                    collapsedLines = if (expandedByDefault) Int.MAX_VALUE else 4,
+                    fontSize = 14,
+                    emojis = commentEmojis,
+                    readMoreMuted = true,
+                )
+                val likes = comment.likeCount.takeIf { it > 0 }?.let { formatCount(it.toLong()) }
+                    ?: comment.textualLikeCount?.takeIf { it.isNotBlank() && it != "0" }
+                Row(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ThumbUp,
+                            contentDescription = "Likes",
+                            modifier = Modifier.size(16.dp),
+                            tint = CommentActionInk,
+                        )
+                        if (likes != null) {
+                            Text(likes, fontSize = 12.5.sp, color = CommentActionInk)
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.ThumbDown,
+                        contentDescription = "Dislike",
+                        modifier = Modifier.size(16.dp),
+                        tint = CommentActionInk,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = onReplies != null) { onReplies?.invoke() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ReplyGlyph(Modifier.size(16.dp))
                     }
                     if (comment.isHeartedByUploader) Box(Modifier.size(22.dp)) {
                         Avatar(creatorAvatar, info.uploaderName, 18)
-                        Icon(Icons.Default.Favorite, "Liked by creator", tint = Color(0xFFFF4E45), modifier = Modifier.size(11.dp).align(Alignment.BottomEnd))
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "Liked by creator",
+                            tint = Accent,
+                            modifier = Modifier.size(11.dp).align(Alignment.BottomEnd),
+                        )
                     }
                 }
             }
-            val replyCount = comment.replyCount
-            if (onReplies != null && comment.replies != null && replyCount != 0) {
-                Row(
-                    Modifier
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onReplies)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (comment.hasCreatorReply()) Avatar(creatorAvatar, info.uploaderName, 20, Modifier.padding(end = 6.dp))
-                    Text(if (replyCount > 0) "$replyCount replies" else "View replies", color = CallToActionBlue, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 2.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = CallToActionBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
+        }
+        if (showRepliesLink) {
+            Row(
+                modifier = Modifier
+                    .padding(start = avatarSize.dp + 12.dp, top = 4.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = { onReplies?.invoke() })
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (comment.hasCreatorReply()) {
+                    Avatar(creatorAvatar, info.uploaderName, 18, Modifier.padding(end = 6.dp))
                 }
+                val replyText = when {
+                    replyCount == 1 -> "1 reply"
+                    replyCount > 1 -> "${formatCount(replyCount.toLong())} replies"
+                    else -> "View replies"
+                }
+                Text(
+                    text = replyText,
+                    color = TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(17.dp),
+                )
             }
         }
     }
@@ -789,8 +1220,9 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
 
 // ---------- description ----------
 
-@Composable internal fun DescriptionTeaser(info: StreamInfo, onClick: () -> Unit) {
+@Composable internal fun DescriptionTeaser(info: StreamInfo, onClick: () -> Unit, likeDelta: Int = 0) {
     val isLive = info.isOngoingLive()
+    val isUpcoming = VideoRepository.upcomingInfo(info.url) != null
     Column(
         Modifier
             .fillMaxWidth()
@@ -799,62 +1231,170 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp)
     ) {
-        Text(info.name, color = TextPrimary, fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        var titleOverflow by remember(info.name) { mutableStateOf(false) }
+        Text(
+            text = info.name,
+            color = TextPrimary,
+            fontSize = 18.sp,
+            lineHeight = 23.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            onTextLayout = { titleOverflow = it.hasVisualOverflow },
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    if (titleOverflow) {
+                        val fadePx = 28.dp.toPx().coerceAtMost(size.width * 0.25f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Black, Color.Transparent),
+                                startX = size.width - fadePx,
+                                endX = size.width
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
+        )
 
         val handle = info.uploaderName?.takeIf { it.isNotBlank() }?.let { if (it.startsWith("@")) it else "@$it" }
-        val likes = info.likeCount.takeIf { it > 0 }?.let { "${formatCount(it)} likes" }
-        val views = if (isLive) {
-            info.viewCount.takeIf { it >= 0 }?.let { "${formatCount(it)} watching" } ?: "Live"
-        } else {
-            info.viewCount.takeIf { it >= 0 }?.let { "${formatCount(it)} views" }
+        val effectiveLikes = if (info.likeCount >= 0) (info.likeCount + likeDelta).coerceAtLeast(0) else -1L
+        val likes = effectiveLikes.takeIf { it > 0 }?.let { "${formatCount(it)} likes" }
+        val views = when {
+            isUpcoming -> info.viewCount.takeIf { it >= 0 }?.let { "${formatCount(it)} waiting" }
+            isLive -> info.viewCount.takeIf { it >= 0 }?.let { "${formatCount(it)} watching" } ?: "Live"
+            else -> info.viewCount.takeIf { it >= 0 }?.let { "${formatCount(it)} views" }
         }
-        val time = if (isLive) startedStreamingText(info.uploadDate) else relativeTime(info.uploadDate, info.textualUploadDate)
-        val meta = listOfNotNull(handle, likes, views, time)
+        val time = when {
+            isUpcoming -> null
+            isLive -> startedStreamingText(info.uploadDate)
+            else -> relativeTime(info.uploadDate, info.textualUploadDate)
+        }
+        val metaParts = listOfNotNull(handle, likes, views, time)
 
-        Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                meta.joinToString("  "),
+                text = metaParts.joinToString("  "),
                 color = Muted,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Text("  more", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text("  more", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }
 
 @Composable internal fun DescriptionPanel(info: StreamInfo, draggable: Boolean, onDismiss: () -> Unit, onLink: (String) -> Unit, onSeek: (Int) -> Unit, onChannel: () -> Unit, modifier: Modifier = Modifier, showHandle: Boolean = true, onChapters: (() -> Unit)? = null) {
     val isLive = info.isOngoingLive()
-    EngagementPanel("Description", null, draggable, onDismiss, modifier, showHandle = showHandle) {
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Text(info.name, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+    val isUpcoming = VideoRepository.upcomingInfo(info.url) != null
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    var panelHeight by remember { mutableIntStateOf(0) }
+    val dismissDistance = with(LocalDensity.current) { 120.dp.toPx() }
+    val drag = if (!draggable) Modifier else Modifier.draggable(
+        orientation = Orientation.Vertical,
+        state = rememberDraggableState { delta -> scope.launch(start = CoroutineStart.UNDISPATCHED) { offset.snapTo((offset.value + delta).coerceAtLeast(0f)) } },
+        onDragStopped = { velocity ->
+            scope.launch {
+                if (offset.value > dismissDistance || velocity > 1500f) {
+                    offset.animateTo(panelHeight.toFloat().coerceAtLeast(offset.value), tween(200))
+                    onDismiss()
+                } else offset.animateTo(0f)
+            }
+        }
+    )
+    val channelAvatar = rememberAvatarUrl(info.uploaderAvatars.lastOrNull()?.url, info.uploaderUrl)
+
+    Box(
+        modifier
+            .onSizeChanged { panelHeight = it.height }
+            .offset { IntOffset(0, offset.value.roundToInt()) }
+            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .background(Background)
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+        ) {
+            Text(
+                text = info.name,
+                color = TextPrimary,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = if (showHandle) 22.dp else 14.dp, end = 48.dp)
+            )
+
+            Row(
+                Modifier
+                    .padding(top = 12.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(enabled = !info.uploaderUrl.isNullOrBlank(), onClick = onChannel)
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Avatar(channelAvatar, info.uploaderName, 26)
+                Text(
+                    text = info.uploaderName ?: "Channel",
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp)
+                )
+            }
+
+            // Airy 3-column factoids row matching YouTube factoids_row.eml (Likes | Views | Ago / Date)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 16.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Surface)
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val date = info.uploadDate?.offsetDateTime()
-                val locale = java.util.Locale.US
+                val (timeValue, timeLabel) = remember(info.uploadDate, info.textualUploadDate, isLive) {
+                    compactFactoidTime(info.uploadDate, info.textualUploadDate, isLive)
+                }
                 DescriptionStat(if (info.likeCount >= 0) fullCount(info.likeCount) else "–", "Likes")
-                Box(Modifier.width(1.dp).height(24.dp).background(Color.White.copy(alpha = 0.15f)))
-                DescriptionStat(if (info.viewCount >= 0) fullCount(info.viewCount) else "–", if (isLive) "Watching" else "Views")
-                Box(Modifier.width(1.dp).height(24.dp).background(Color.White.copy(alpha = 0.15f)))
-                // Siaran live tetap punya kolom tanggal (tanggal mulai); teks mentah extractor bisa berupa stempel ISO, jadi tidak dipakai.
-                if (date != null) {
-                    DescriptionStat(date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", locale)), date.year.toString())
+                DescriptionStat(
+                    if (info.viewCount >= 0) formatCount(info.viewCount) else "–",
+                    when {
+                        isUpcoming -> "Waiting"
+                        isLive -> "Watching"
+                        else -> "Views"
+                    }
+                )
+                DescriptionStat(timeValue, timeLabel)
+            }
+
+            // Tinted rounded card with selectable description text & "See more" pill
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1B2E))
+                    .padding(14.dp)
+            ) {
+                val html = richHtml(info.description)
+                if (info.description?.content.isNullOrBlank()) {
+                    Text("No description.", color = Muted, fontSize = 14.sp)
                 } else {
-                    DescriptionStat(info.textualUploadDate?.takeIf { it.isNotBlank() && !isLive } ?: "–", if (isLive) "Started" else "Uploaded")
+                    RichText(
+                        html = html,
+                        onLink = onLink,
+                        collapsedLines = 6,
+                        selectable = true,
+                        expandButtonPill = true
+                    )
                 }
             }
-            val html = richHtml(info.description)
-            if (info.description?.content.isNullOrBlank()) Text("No description.", color = Muted, fontSize = 14.sp)
-            else RichText(html, onLink)
+
             val chapters = info.streamSegments
             if (chapters.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -874,25 +1414,63 @@ private fun CommentTeaserRow(comment: CommentsInfoItem) {
                 }
             }
             info.metaInfo.filter { !it.title.isNullOrBlank() || !it.content?.content.isNullOrBlank() }.forEach { meta ->
-                Column(Modifier.padding(top = 20.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Surface).padding(12.dp)) {
-                    meta.title?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                Column(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1A1B2E)).padding(14.dp)) {
+                    meta.title?.takeIf { it.isNotBlank() }?.let { Text(it, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary) }
                     meta.content?.takeIf { !it.content.isNullOrBlank() }?.let { RichText(richHtml(it), onLink, Modifier.padding(top = 4.dp), fontSize = 13) }
                     meta.urls.zip(meta.urlTexts).forEach { (url, label) -> Text(label, color = LinkBlue, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp).clickable { onLink(url.toString()) }) }
                 }
             }
-            HorizontalDivider(color = PanelLine, modifier = Modifier.padding(vertical = 20.dp))
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(8.dp)).clickable(enabled = !info.uploaderUrl.isNullOrBlank(), onClick = onChannel), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(info.uploaderAvatars.lastOrNull()?.url, info.uploaderName, 56)
-                Column(Modifier.padding(start = 12.dp)) {
-                    Text(info.uploaderName ?: "Channel", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    info.uploaderSubscriberCount.takeIf { it >= 0 }?.let { Text("${formatCount(it)} subscribers", color = Muted, fontSize = 13.sp) }
-                }
-            }
-            Row(Modifier.padding(top = 16.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PanelPill("Videos", onChannel)
-                PanelPill("About", onChannel)
-            }
             Spacer(Modifier.height(24.dp))
+        }
+
+        // Top drag handle & smooth scroll fade scrim
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(if (showHandle) 26.dp else 14.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Background, Background.copy(alpha = 0.85f), Color.Transparent)
+                    )
+                )
+                .then(drag)
+                .padding(top = 8.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            if (showHandle) {
+                Box(Modifier.size(40.dp, 4.dp).clip(RoundedCornerShape(50)).background(DragHandleInk))
+            }
+        }
+
+        // Circular Watch-styled close button pinned top-right
+        val closeInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = if (showHandle) 16.dp else 10.dp, end = 10.dp)
+                .size(44.dp)
+                .clip(CircleShape)
+                .semantics { role = Role.Button }
+                .clickable(
+                    interactionSource = closeInteraction,
+                    indication = LocalIndication.current,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .raisedWatchAction(interaction = closeInteraction),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }
@@ -933,9 +1511,24 @@ internal fun chapterIndexAt(segments: List<StreamSegment>, positionMs: Long): In
     }
 }
 
+private fun compactFactoidTime(date: DateWrapper?, fallback: String?, isLive: Boolean): Pair<String, String> {
+    val time = date?.offsetDateTime()
+    if (time != null) {
+        val seconds = java.time.Duration.between(time, java.time.OffsetDateTime.now()).seconds.coerceAtLeast(0)
+        return when {
+            seconds < 60 -> "Now" to "Ago"
+            seconds < 3_600 -> "${seconds / 60}m" to "Ago"
+            seconds < 86_400 -> "${seconds / 3_600}h" to "Ago"
+            seconds < 604_800 -> "${seconds / 86_400}d" to "Ago"
+            else -> time.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.US)) to time.year.toString()
+        }
+    }
+    return (fallback?.takeIf { it.isNotBlank() && !isLive } ?: "–") to if (isLive) "Started" else "Uploaded"
+}
+
 @Composable private fun RowScope.DescriptionStat(value: String, label: String) {
     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center)
+        Text(value, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center)
         Text(label, color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
     }
 }
@@ -943,23 +1536,29 @@ internal fun chapterIndexAt(segments: List<StreamSegment>, positionMs: Long): In
 // ---------- small pieces ----------
 
 @Composable private fun PanelPill(label: String, onClick: () -> Unit) {
+    val pillInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick),
+            .clickable(interactionSource = pillInteraction, indication = LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = TextPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, HairlineBorder, RoundedCornerShape(50))
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+                .height(36.dp)
+                .raisedWatchAction(interaction = pillInteraction)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -985,9 +1584,9 @@ internal fun chapterIndexAt(segments: List<StreamSegment>, positionMs: Long): In
     return avatar
 }
 
-@Composable private fun PanelMessage(text: String) { Text(text, color = Muted, fontSize = 14.sp, modifier = Modifier.padding(16.dp)) }
-@Composable private fun PanelSpinner() { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
-@Composable private fun PanelError(message: String, onRetry: () -> Unit) {
+@Composable internal fun PanelMessage(text: String) { Text(text, color = Muted, fontSize = 14.sp, modifier = Modifier.padding(16.dp)) }
+@Composable internal fun PanelSpinner() { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
+@Composable internal fun PanelError(message: String, onRetry: () -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(message, color = ErrorText, fontSize = 13.sp)
         TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 44.dp)) {
@@ -998,10 +1597,28 @@ internal fun chapterIndexAt(segments: List<StreamSegment>, positionMs: Long): In
 
 @Composable private fun ReplyGlyph(modifier: Modifier) {
     Canvas(modifier) {
-        val w = size.width; val h = size.height; val stroke = 1.5.dp.toPx()
-        drawRoundRect(Color.White, topLeft = Offset(w * .08f, h * .12f), size = androidx.compose.ui.geometry.Size(w * .84f, h * .62f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * .12f), style = Stroke(stroke))
-        drawLine(Color.White, Offset(w * .30f, h * .74f), Offset(w * .22f, h * .94f), stroke, StrokeCap.Round)
-        drawLine(Color.White, Offset(w * .22f, h * .94f), Offset(w * .48f, h * .74f), stroke, StrokeCap.Round)
+        val w = size.width; val h = size.height; val stroke = 1.4.dp.toPx()
+        val ink = CommentActionInk
+        val bubble = Path().apply {
+            val l = w * .08f; val t = h * .10f; val r = w * .92f; val b = h * .72f
+            val cr = w * .14f
+            moveTo(l + cr, t)
+            lineTo(r - cr, t)
+            quadraticTo(r, t, r, t + cr)
+            lineTo(r, b - cr)
+            quadraticTo(r, b, r - cr, b)
+            lineTo(w * .44f, b)
+            lineTo(w * .20f, h * .92f)
+            lineTo(w * .24f, b)
+            lineTo(l + cr, b)
+            quadraticTo(l, b, l, b - cr)
+            lineTo(l, t + cr)
+            quadraticTo(l, t, l + cr, t)
+            close()
+        }
+        drawPath(bubble, color = ink, style = Stroke(stroke, cap = StrokeCap.Round))
+        drawLine(ink, Offset(w * .28f, h * .34f), Offset(w * .72f, h * .34f), stroke, StrokeCap.Round)
+        drawLine(ink, Offset(w * .28f, h * .52f), Offset(w * .58f, h * .52f), stroke, StrokeCap.Round)
     }
 }
 

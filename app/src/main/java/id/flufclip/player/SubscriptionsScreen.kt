@@ -383,7 +383,7 @@ internal fun SubsChannelRail(
                     Text("Paling relevan", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
-                DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                FlufMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
                     DropdownMenuItem(text = { Text("Paling relevan") }, onClick = { sortOpen = false })
                 }
             }
@@ -508,6 +508,8 @@ internal fun SubscriptionsScreen(
     onNotInterested: (StreamInfoItem) -> Unit,
     onInlineCandidateChanged: ((StreamInfoItem?) -> Unit)? = null,
     inlineOverlayFor: ((StreamInfoItem) -> (@Composable BoxScope.() -> Unit)?)? = null,
+    onPlayNextInQueue: ((StreamInfoItem) -> Unit)? = null,
+    onPlayLastInQueue: ((StreamInfoItem) -> Unit)? = null,
 ) {
     val gridState = rememberLazyGridState()
     val refreshState = rememberPullToRefreshState()
@@ -601,6 +603,10 @@ internal fun SubscriptionsScreen(
         } else {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 840.dp
+                val subsColumns = if (wide) 2 else (maxWidth / 300.dp).toInt().coerceAtLeast(1)
+                val gridEntries = remember(visibleEntries, subsColumns) {
+                    alignFullSpanEntries(visibleEntries, subsColumns) { it is SubsEntry.ShortsShelf }
+                }
                 Row(Modifier.fillMaxSize()) {
                     if (wide) {
                         SubsChannelRail(
@@ -624,7 +630,8 @@ internal fun SubscriptionsScreen(
                             )
                         }
                         SubsChipBar(active = activeChip, onSelect = { activeChip = it })
-                        val subsContentPadding = if (!wide) PaddingValues(start = 0.dp, end = 0.dp, top = 4.dp, bottom = 92.dp) else PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp)
+                        val subsBottom = 92.dp + navBarBottomPadding()
+                        val subsContentPadding = if (!wide) PaddingValues(start = 0.dp, end = 0.dp, top = 4.dp, bottom = subsBottom) else PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = subsBottom)
                         val subsSpacing = if (!wide) 0.dp else 12.dp
                         val subsVerticalSpacing = if (!wide) 0.dp else 20.dp
                         LazyVerticalGrid(
@@ -635,7 +642,7 @@ internal fun SubscriptionsScreen(
                             horizontalArrangement = Arrangement.spacedBy(subsSpacing),
                             verticalArrangement = Arrangement.spacedBy(subsVerticalSpacing)
                         ) {
-                            visibleEntries.forEach { entry ->
+                            gridEntries.forEach { entry ->
                                 when (entry) {
                                     is SubsEntry.ShortsShelf -> item(
                                         span = { GridItemSpan(maxLineSpan) },
@@ -644,6 +651,7 @@ internal fun SubscriptionsScreen(
                                         ShortsShelfRow(entry.items) { index -> onShorts(entry.items, index) }
                                     }
                                     is SubsEntry.Video -> item(key = "video:${entry.item.url}") {
+                                        val queueable = !entry.item.isShortFormContent && HomeFeed.metaOf(entry.item.url)?.isPlaylist != true
                                         VideoCard(
                                             item = entry.item,
                                             meta = entry.meta,
@@ -651,6 +659,8 @@ internal fun SubscriptionsScreen(
                                             onClick = { onVideo(entry.item) },
                                             onChannel = { entry.item.uploaderUrl?.let(onChannel) },
                                             onNotInterested = { onNotInterested(entry.item) },
+                                            onPlayNextInQueue = if (queueable && onPlayNextInQueue != null) { { onPlayNextInQueue(entry.item) } } else null,
+                                            onPlayLastInQueue = if (queueable && onPlayLastInQueue != null) { { onPlayLastInQueue(entry.item) } } else null,
                                             resolveAvatar = true
                                         )
                                     }

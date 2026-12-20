@@ -3,6 +3,10 @@ package id.flufclip.player
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.os.Build
+import android.view.WindowManager
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -21,6 +25,17 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -169,6 +184,99 @@ internal fun rememberReduceMotion(): Boolean {
     }
 }
 
+private val MenuShape = RoundedCornerShape(12.dp)
+private val MenuContainer = Color(0xFF282828)
+private val MenuBorder = Color.White.copy(alpha = 0.08f)
+
+/**
+ * Panel kecil untuk menu ⋮ / sort / filter, pengganti DropdownMenu M3 agar gayanya seragam
+ * (#282828, sudut 12dp, garis tipis) dan muncul membesar + memudar dari sisi tombol pemicunya.
+ */
+@Composable
+internal fun FlufMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val visibleState = remember { MutableTransitionState(false) }
+    visibleState.targetState = expanded
+    if (!visibleState.currentState && !visibleState.targetState) return
+    val reduceMotion = rememberReduceMotion()
+    val marginPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    var origin by remember { mutableStateOf(TransformOrigin.Center) }
+    val positionProvider = remember(marginPx) { FlufMenuPositionProvider(marginPx) { origin = it } }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true)
+    ) {
+        val progress by rememberTransition(visibleState, label = "FlufMenu").animateFloat(
+            transitionSpec = {
+                when {
+                    reduceMotion -> snap()
+                    targetState -> spring(dampingRatio = 0.8f, stiffness = 700f)
+                    else -> tween(durationMillis = 110, easing = FastOutLinearInEasing)
+                }
+            },
+            label = "FlufMenuProgress"
+        ) { if (it) 1f else 0f }
+        Column(
+            modifier = Modifier
+                .graphicsLayer {
+                    val scale = 0.88f + 0.12f * progress
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = progress.coerceIn(0f, 1f)
+                    transformOrigin = origin
+                }
+                .shadow(6.dp, MenuShape)
+                .background(MenuContainer, MenuShape)
+                .border(1.dp, MenuBorder, MenuShape)
+                .padding(vertical = 6.dp)
+                .width(IntrinsicSize.Max)
+                .verticalScroll(rememberScrollState()),
+            content = content
+        )
+    }
+}
+
+/** Posisi ala DropdownMenu M3: di bawah tombol (di atasnya kalau tidak muat), rata kiri lalu kanan tombol. */
+private class FlufMenuPositionProvider(
+    private val marginPx: Int,
+    private val onOrigin: (TransformOrigin) -> Unit
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize
+    ): IntOffset {
+        val w = popupContentSize.width
+        val h = popupContentSize.height
+        val alignStart = anchorBounds.left
+        val alignEnd = anchorBounds.right - w
+        val xOptions = if (layoutDirection == LayoutDirection.Ltr) listOf(alignStart, alignEnd) else listOf(alignEnd, alignStart)
+        val x = xOptions.firstOrNull { it >= 0 && it + w <= windowSize.width }
+            ?: alignEnd.coerceIn(0, (windowSize.width - w).coerceAtLeast(0))
+        val maxY = (windowSize.height - marginPx - h).coerceAtLeast(0)
+        val y = listOf(anchorBounds.bottom, anchorBounds.top - h).firstOrNull { it in marginPx..maxY }
+            ?: anchorBounds.bottom.coerceIn(0, maxY)
+        onOrigin(TransformOrigin(pivot(anchorBounds.left, anchorBounds.right, x, w), pivot(anchorBounds.top, anchorBounds.bottom, y, h)))
+        return IntOffset(x, y)
+    }
+
+    // Titik asal animasi: tengah bagian menu yang bersinggungan dengan tombol, atau sisi menu terdekat ke tombol.
+    private fun pivot(anchorStart: Int, anchorEnd: Int, menuStart: Int, menuSize: Int): Float {
+        if (menuSize <= 0) return 0f
+        val menuEnd = menuStart + menuSize
+        return when {
+            menuStart >= anchorEnd -> 0f
+            menuEnd <= anchorStart -> 1f
+            else -> ((maxOf(anchorStart, menuStart) + minOf(anchorEnd, menuEnd)) / 2f - menuStart) / menuSize
+        }
+    }
+}
+
 /**
  * Menentukan apakah layout layar tonton menggunakan 2 kolom lebar (seperti YouTube `qye.java`),
  * mencakup layar lebar ekspansif (>= 840dp) atau tablet/foldable dalam posisi landscape (>= 600dp dan lebar > tinggi).
@@ -182,14 +290,47 @@ internal fun wideWatchPlayerWidth(width: Dp): Dp {
     return available - minOf(available / 3f, 400.dp)
 }
 
+/** YouTube `yt_sys_measurement_avatar_size_*` / `avatar.eml` discrete dp ladder. */
+internal enum class YtAvatarSize(val dp: Dp) {
+    MINI(16.dp),
+    CONDENSED(24.dp),
+    COMPACT(32.dp),
+    COZY(36.dp),
+    COMFORTABLE(40.dp),
+    EXPANDED(48.dp),
+    PROMINENT(56.dp),
+    HERO(72.dp),
+    LEGEND(120.dp),
+    XLARGE(144.dp),
+    XXLARGE(160.dp);
+
+    val intDp: Int get() = dp.value.toInt()
+}
+
+internal val YtCompactBarSlotWidth = 41.dp
+internal val YtStandardTouchTarget = 48.dp
+internal val YtCompactPillHeight = 32.dp
+internal val YtStandardPillHeight = 36.dp
+
+/** Slot width per compact Watch action icon (`compactify_video_action_bar.eml-js`: 41dp phone, 48dp wide). */
+internal fun compactWatchActionSlotWidth(containerWidth: Dp): Dp =
+    if (containerWidth >= 600.dp) YtStandardTouchTarget else YtCompactBarSlotWidth
+
+/** Channel header avatar size across window breakpoints (`page_header_inner.eml-js`: <=528 / <=840 / >840). */
+internal fun channelHeaderAvatarSize(containerWidth: Dp): Dp = when {
+    containerWidth <= 528.dp -> YtAvatarSize.HERO.dp
+    containerWidth <= 840.dp -> YtAvatarSize.LEGEND.dp
+    else -> YtAvatarSize.XXLARGE.dp
+}
+
 internal fun videoKey(url: String): String {
     if (url.length == 11 && url.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return url
     Regex("[?&]v=([A-Za-z0-9_-]{11})").find(url)?.groupValues?.get(1)?.let { return it }
-    Regex("(?:/shorts/|youtu\\.be/)([A-Za-z0-9_-]{11})").find(url)?.groupValues?.get(1)?.let { return it }
+    Regex("(?:/shorts/|/live/|/embed/|youtu\\.be/)([A-Za-z0-9_-]{11})").find(url)?.groupValues?.get(1)?.let { return it }
     return runCatching {
         val uri = Uri.parse(url)
         uri.getQueryParameter("v")
-            ?: if (uri.host == "youtu.be" || uri.pathSegments.firstOrNull() == "shorts") uri.pathSegments.lastOrNull().orEmpty() else url
+            ?: if (uri.host == "youtu.be" || uri.pathSegments.firstOrNull() in setOf("shorts", "live", "embed")) uri.pathSegments.lastOrNull().orEmpty() else url
     }.getOrDefault(url)
 }
 
@@ -239,4 +380,34 @@ internal fun StreamInfoItem.isOngoingLive(): Boolean =
 internal fun StreamInfo.isOngoingLive(): Boolean =
     streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM ||
     streamType == org.schabi.newpipe.extractor.stream.StreamType.AUDIO_LIVE_STREAM
+
+/** Enables transparent edge-to-edge system bars, disables forced contrast scrims, and extends into display cutouts. */
+internal fun ComponentActivity.enableFlufEdgeToEdge() {
+    enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.isNavigationBarContrastEnforced = false
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 35) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
+}
+
+/** Applies top status bar / cutout and horizontal side-nav / cutout padding while leaving bottom nav edge-to-edge. */
+@Composable
+internal fun Modifier.topAndHorizontalSafeInsets(): Modifier =
+    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+
+/** Bottom system navigation bar height in dp, used to pad scroll lists behind the edge-to-edge navbar. */
+@Composable
+internal fun navBarBottomPadding(): Dp =
+    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 

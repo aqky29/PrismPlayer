@@ -147,6 +147,7 @@ internal fun buildVideoItagItem(
     fps: Int = 0,
     bitrateBps: Int = 0,
     contentLength: Long = -1L,
+    codec: String? = null,
 ): ItagItem = ItagItem(
     itagId,
     if (hasAudio) ItagItem.ItagType.VIDEO else ItagItem.ItagType.VIDEO_ONLY,
@@ -158,6 +159,7 @@ internal fun buildVideoItagItem(
     if (fps > 0) this.fps = fps
     if (bitrateBps > 0) this.bitrate = bitrateBps
     if (contentLength > 0L) this.contentLength = contentLength
+    if (!codec.isNullOrBlank()) this.codec = codec
 }
 
 internal fun buildAudioItagItem(

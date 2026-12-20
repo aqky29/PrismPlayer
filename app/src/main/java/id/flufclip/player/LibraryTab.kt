@@ -52,12 +52,10 @@ internal fun LibraryTab(
     historyActions: HistoryActions,
     onDownloads: () -> Unit,
     onAccount: () -> Unit,
+    onSettings: () -> Unit = {},
     shortsLoading: Boolean,
     shortsError: String?,
     onSearchShorts: () -> Unit,
-    onToggleDualMode: (Boolean) -> Unit = {},
-    onSelectDualAudioPolicy: (String) -> Unit = {},
-    onOpenDualPlayer: () -> Unit = {},
     subscriptionsContent: (@Composable () -> Unit)? = null
 ) {
     when (tab) {
@@ -72,24 +70,15 @@ internal fun LibraryTab(
 
             LazyColumn(
                 modifier = modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 96.dp)
+                contentPadding = PaddingValues(bottom = 96.dp + navBarBottomPadding())
             ) {
                 item {
                     ProfileHeaderSection(
                         compact = compact,
                         onAccount = onAccount,
                         onHistory = onHistory,
-                        onDownloads = onDownloads
-                    )
-                }
-
-                item {
-                    DualModeCard(
-                        enabled = PlayerSettings.dualModeEnabled,
-                        audioPolicy = PlayerSettings.dualAudioPolicy,
-                        onToggle = onToggleDualMode,
-                        onSelectAudioPolicy = onSelectDualAudioPolicy,
-                        onOpenDualPlayer = onOpenDualPlayer,
+                        onDownloads = onDownloads,
+                        onSettings = onSettings,
                     )
                 }
 
@@ -423,151 +412,12 @@ internal fun LibraryTab(
 }
 
 @Composable
-private fun DualModeCard(
-    enabled: Boolean,
-    audioPolicy: String,
-    onToggle: (Boolean) -> Unit,
-    onSelectAudioPolicy: (String) -> Unit,
-    onOpenDualPlayer: () -> Unit,
-) {
-    val containerColor = if (enabled) Color(0xFF161C24) else Color(0xFF181A1F)
-    val borderColor = if (enabled) CallToActionBlue.copy(alpha = 0.55f) else Color(0xFF272727)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(containerColor)
-            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Dual Tab Mode",
-                        color = TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "2 MEDIA",
-                        color = MembershipSelectedTint,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MembershipSelectedTint.copy(alpha = 0.16f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "Putar 2 video bersamaan dalam 1 aplikasi dengan konsumsi RAM lebih hemat.",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = CallToActionBlue,
-                    uncheckedThumbColor = TextSecondary,
-                    uncheckedTrackColor = Surface,
-                ),
-            )
-        }
-
-        if (enabled) {
-            HorizontalDivider(thickness = 1.dp, color = Color(0xFF272727))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Audio saat 2 video play",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DualPolicyChip(
-                        label = "Focus",
-                        selected = audioPolicy == "focus",
-                        onClick = { onSelectAudioPolicy("focus") },
-                    )
-                    DualPolicyChip(
-                        label = "Mix",
-                        selected = audioPolicy == "mix",
-                        onClick = { onSelectAudioPolicy("mix") },
-                    )
-                }
-            }
-            Button(
-                onClick = onOpenDualPlayer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = CallToActionBlue,
-                    contentColor = Color(0xFF06131E),
-                ),
-            ) {
-                Text(
-                    text = "Buka Dual Player",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DualPolicyChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) CallToActionBlue.copy(alpha = 0.22f) else Surface)
-            .border(
-                width = 1.dp,
-                color = if (selected) CallToActionBlue else Color.Transparent,
-                shape = RoundedCornerShape(999.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else TextSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
 private fun ProfileHeaderSection(
     compact: Boolean,
     onAccount: () -> Unit,
     onHistory: () -> Unit,
-    onDownloads: () -> Unit
+    onDownloads: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val profile = YouTubeAuth.profile
     val loggedIn = YouTubeAuth.isLoggedIn
@@ -577,78 +427,96 @@ private fun ProfileHeaderSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onAccount)
                 .padding(
                     start = 16.dp,
-                    end = 16.dp,
+                    end = 6.dp,
                     top = if (compact) 12.dp else 16.dp,
                     bottom = 14.dp
                 ),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(avatarSize)
-                    .clip(CircleShape)
-                    .background(Color(0xFF212121))
-                    .border(1.dp, Color(0x1AFFFFFF), CircleShape),
-                contentAlignment = Alignment.Center
+                    .weight(1f)
+                    .clickable(onClick = onAccount),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!profile.avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = profile.avatarUrl,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
+                Box(
+                    modifier = Modifier
+                        .size(avatarSize)
+                        .clip(CircleShape)
+                        .background(Color(0xFF212121))
+                        .border(1.dp, Color(0x1AFFFFFF), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!profile.avatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = profile.avatarUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.AccountCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(avatarSize * 0.72f),
+                            tint = TextSecondary
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 16.dp)
+                ) {
+                    Text(
+                        text = profile.name.ifBlank { if (loggedIn) "YouTube account" else "You" },
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                } else {
-                    Icon(
-                        Icons.Default.AccountCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(avatarSize * 0.72f),
-                        tint = TextSecondary
-                    )
+                    Spacer(Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val secondary = when {
+                            !loggedIn -> "Sign in to YouTube"
+                            profile.emailOrHandle.isNotBlank() -> "${profile.emailOrHandle} · View account"
+                            else -> "View account"
+                        }
+                        Text(
+                            text = secondary,
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(start = 2.dp)
+                                .size(15.dp),
+                            tint = TextSecondary
+                        )
+                    }
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 16.dp)
+            IconButton(
+                onClick = onSettings,
+                modifier = Modifier.size(44.dp),
             ) {
-                Text(
-                    text = profile.name.ifBlank { if (loggedIn) "YouTube account" else "You" },
-                    fontSize = 24.sp,
-                    lineHeight = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                Icon(
+                    painter = painterResource(R.drawable.yt_settings),
+                    contentDescription = "Settings",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(22.dp),
                 )
-                Spacer(Modifier.height(3.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val secondary = when {
-                        !loggedIn -> "Sign in to YouTube"
-                        profile.emailOrHandle.isNotBlank() -> "${profile.emailOrHandle} · View account"
-                        else -> "View account"
-                    }
-                    Text(
-                        text = secondary,
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .padding(start = 2.dp)
-                            .size(15.dp),
-                        tint = TextSecondary
-                    )
-                }
             }
         }
 

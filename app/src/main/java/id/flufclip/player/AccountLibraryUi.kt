@@ -696,3 +696,268 @@ internal fun SavePlaylistDialog(videoId: String, onDismiss: () -> Unit, onSelect
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SaveQueueToPlaylistDialog(
+    videoIds: List<String>,
+    onDismiss: () -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val revision = YouTubeAuth.sessionRevision
+    var playlists by remember(revision) { mutableStateOf<List<AccountPlaylist>>(emptyList()) }
+    var loading by remember(revision) { mutableStateOf(false) }
+    var busy by remember(revision) { mutableStateOf(false) }
+    var error by remember(revision) { mutableStateOf<String?>(null) }
+    var refresh by remember(revision) { mutableIntStateOf(0) }
+    var creating by remember(videoIds) { mutableStateOf(false) }
+    var title by remember(videoIds) { mutableStateOf("") }
+    var privacy by remember(videoIds) { mutableStateOf("PRIVATE") }
+
+    LaunchedEffect(revision, refresh) {
+        loading = true; error = null
+        try {
+            playlists = AccountLibrary.playlists().playlists.filter {
+                val clean = it.id.removePrefix("VL")
+                clean != "LL" && clean != "YS"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Couldn't load playlists"
+        } finally {
+            loading = false
+        }
+    }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = Color(0xFF212121),
+        contentColor = TextPrimary,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(vertical = 10.dp)
+                    .size(width = 40.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(DragHandleInk)
+            )
+        }
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+            if (creating) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { if (!busy) creating = false }, enabled = !busy) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = TextPrimary)
+                    }
+                    Text("New playlist", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.take(150) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                    label = { Text("Title") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = TextPrimary,
+                        focusedBorderColor = TextPrimary,
+                        unfocusedBorderColor = Color(0xFF555555),
+                        focusedLabelColor = TextPrimary,
+                        unfocusedLabelColor = Muted,
+                    )
+                )
+                Spacer(Modifier.height(6.dp))
+                listOf("PRIVATE" to "Private", "UNLISTED" to "Unlisted", "PUBLIC" to "Public").forEach { (value, label) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !busy) { privacy = value }
+                            .height(48.dp)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = privacy == value,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(selectedColor = TextPrimary, unselectedColor = Muted)
+                        )
+                        Text(label, color = TextPrimary, fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable(enabled = !busy) { creating = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Cancel", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    val canCreate = title.isNotBlank() && !busy
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (canCreate) TextPrimary else Color.White.copy(alpha = 0.18f))
+                            .clickable(enabled = canCreate) {
+                                busy = true; error = null
+                                val trimmedTitle = title.trim()
+                                scope.launch {
+                                    try {
+                                        AccountLibrary.createWithVideos(trimmedTitle, privacy, videoIds, revision)
+                                        onSaved("Created playlist \"$trimmedTitle\"")
+                                        onDismiss()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Couldn't create playlist"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Create", color = if (canCreate) Color(0xFF0F0F0F) else Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            } else {
+                Text(
+                    "Save queue to playlist",
+                    color = TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                Text(
+                    "${videoIds.size} videos",
+                    color = Muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                )
+                if (loading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        color = TextPrimary,
+                        trackColor = Color.White.copy(alpha = 0.12f)
+                    )
+                }
+                Column(Modifier.heightIn(max = 360.dp)) {
+                    LazyColumn {
+                        items(playlists, key = { it.id }) { playlist ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !busy && !loading) {
+                                        busy = true; error = null
+                                        scope.launch {
+                                            try {
+                                                AccountLibrary.addVideosToPlaylist(playlist.id, videoIds, revision)
+                                                onSaved("Saved ${videoIds.size} videos to ${playlist.title}")
+                                                onDismiss()
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Couldn't save queue to playlist"
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    }
+                                    .heightIn(min = 56.dp)
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(width = 64.dp, height = 36.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF333333)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (playlist.thumbnail.isNotBlank()) {
+                                        AsyncImage(
+                                            model = playlist.thumbnail,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                            contentDescription = null,
+                                            tint = Muted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                    Text(
+                                        text = playlist.title,
+                                        color = TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (playlist.subtitle.isNotBlank()) {
+                                        Text(
+                                            text = playlist.subtitle,
+                                            color = Muted,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .clickable(enabled = !busy) { creating = true; error = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("New playlist", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            if (error != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(error.orEmpty(), color = Color(0xFFFFB4AB), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    if (!creating) {
+                        TextButton(onClick = { refresh++ }, enabled = !busy) { Text("Retry", color = LinkBlue) }
+                    }
+                }
+            }
+        }
+    }
+}

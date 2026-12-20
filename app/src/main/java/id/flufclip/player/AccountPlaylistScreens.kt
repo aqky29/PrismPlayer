@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +50,8 @@ internal fun AccountPlaylistScreen(
     onNavigate: (String) -> Unit,
     onSave: (WatchedVideo) -> Unit,
     onShare: (WatchedVideo) -> Unit,
+    onPlayNextInQueue: ((WatchedVideo) -> Unit)? = null,
+    onPlayLastInQueue: ((WatchedVideo) -> Unit)? = null,
 ) {
     val revision = YouTubeAuth.sessionRevision
     val context = LocalContext.current
@@ -120,15 +124,15 @@ internal fun AccountPlaylistScreen(
     }
 
     val bottomNavAutoHide = rememberBottomNavAutoHideState(playlist.id, activeFilter, searching)
-    FrostedGlassBackdropHost(Modifier.fillMaxSize().background(PlaylistBackground).statusBarsPadding().navigationBarsPadding().bottomNavAutoHide(bottomNavAutoHide)) {
-        val glassBackdrop = LocalFrostedGlassBackdrop.current
-        BoxWithConstraints(Modifier.fillMaxSize().frostedGlassSource(glassBackdrop)) {
+    val navBottom = navBarBottomPadding()
+    Box(Modifier.fillMaxSize().background(PlaylistBackground).topAndHorizontalSafeInsets().bottomNavAutoHide(bottomNavAutoHide)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             val screenWidth = maxWidth
             if (playlist.id == "YS") {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(140.dp), state = gridState, modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp + navBottom),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column { Spacer(Modifier.height(56.dp)); Text("Saved Shorts", Modifier.padding(start = 16.dp, top = 8.dp, bottom = 16.dp), fontSize = 32.sp, fontWeight = FontWeight.Bold) }
@@ -136,7 +140,15 @@ internal fun AccountPlaylistScreen(
                     if (loading && entries.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                     if (error != null) item(span = { GridItemSpan(maxLineSpan) }) { PlaylistError(error.orEmpty()) { if (entries.isEmpty()) request++ else more++ } }
                     items(visible) { video ->
-                        SavedShortCard(video, onClick = { onOpen(video, entries) }, onSave = { onSave(video) }, onShare = { onShare(video) }, onRemove = { remove(video) })
+                        SavedShortCard(
+                            video,
+                            onClick = { onOpen(video, entries) },
+                            onSave = { onSave(video) },
+                            onShare = { onShare(video) },
+                            onRemove = { remove(video) },
+                            onPlayNextInQueue = onPlayNextInQueue?.let { cb -> { cb(video) } },
+                            onPlayLastInQueue = onPlayLastInQueue?.let { cb -> { cb(video) } },
+                        )
                     }
                     if (!loading && error == null && visible.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(if (query.isNotBlank()) "No results" else "No saved Shorts", Modifier.padding(16.dp), color = Color.LightGray)
@@ -144,7 +156,7 @@ internal fun AccountPlaylistScreen(
                     if (next != null) item(span = { GridItemSpan(maxLineSpan) }) { TextButton(onClick = { more++ }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text(if (loading) "Loading…" else "Load more") } }
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 96.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 96.dp + navBottom)) {
                     item {
                         PlaylistHeader(effectivePlaylist, header, filters, activeFilter, screenWidth, entries.isNotEmpty(),
                             onFilter = { activeFilter = it }, onPlay = { onPlay(entries) })
@@ -153,8 +165,16 @@ internal fun AccountPlaylistScreen(
                     if (error != null) item { PlaylistError(error.orEmpty()) { if (entries.isEmpty()) request++ else more++ } }
                     if (!loading && error == null && visible.isEmpty()) item { Text(if (query.isNotBlank()) "No results" else "No videos in this playlist", Modifier.padding(16.dp), color = Color.LightGray) }
                     items(visible) { video ->
-                        PlaylistVideoRow(video, screenWidth, onClick = { onOpen(video, entries) }, onSave = { onSave(video) },
-                            onShare = { onShare(video) }, onRemove = { remove(video) })
+                        PlaylistVideoRow(
+                            video,
+                            screenWidth,
+                            onClick = { onOpen(video, entries) },
+                            onSave = { onSave(video) },
+                            onShare = { onShare(video) },
+                            onRemove = { remove(video) },
+                            onPlayNextInQueue = onPlayNextInQueue?.let { cb -> { cb(video) } },
+                            onPlayLastInQueue = onPlayLastInQueue?.let { cb -> { cb(video) } },
+                        )
                     }
                     if (next != null) item { TextButton(onClick = { more++ }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text(if (loading) "Loading…" else "Load more") } }
                 }
@@ -277,7 +297,7 @@ private fun PlaylistTopBar(title: String, collapsed: Boolean, searching: Boolean
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Playlist options") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                FlufMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Share playlist") }, onClick = { menu = false; onShare() })
                 }
             }
@@ -286,8 +306,16 @@ private fun PlaylistTopBar(title: String, collapsed: Boolean, searching: Boolean
 }
 
 @Composable
-private fun PlaylistVideoRow(video: WatchedVideo, screenWidth: androidx.compose.ui.unit.Dp, onClick: () -> Unit,
-    onSave: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit) {
+private fun PlaylistVideoRow(
+    video: WatchedVideo,
+    screenWidth: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onRemove: () -> Unit,
+    onPlayNextInQueue: (() -> Unit)? = null,
+    onPlayLastInQueue: (() -> Unit)? = null,
+) {
     val thumbWidth = (screenWidth * .30f).coerceIn(152.dp, 288.dp)
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(thumbWidth).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(PlaylistChip)) {
@@ -301,26 +329,73 @@ private fun PlaylistVideoRow(video: WatchedVideo, screenWidth: androidx.compose.
             val meta = listOf(video.viewsText, video.publishedText).filter { it.isNotBlank() }.joinToString("  •  ")
             if (meta.isNotBlank()) Text(meta, color = Color(0xFFAAAAAA), fontSize = 12.sp, maxLines = 1)
         }
-        CollectionVideoMenu(onSave, onShare, onRemove)
+        CollectionVideoMenu(
+            isShort = video.isShort,
+            onSave = onSave,
+            onShare = onShare,
+            onRemove = onRemove,
+            onPlayNextInQueue = onPlayNextInQueue,
+            onPlayLastInQueue = onPlayLastInQueue,
+        )
     }
 }
 
 @Composable
-private fun SavedShortCard(video: WatchedVideo, onClick: () -> Unit, onSave: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit) {
+private fun SavedShortCard(
+    video: WatchedVideo,
+    onClick: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onRemove: () -> Unit,
+    onPlayNextInQueue: (() -> Unit)? = null,
+    onPlayLastInQueue: (() -> Unit)? = null,
+) {
     Box(Modifier.fillMaxWidth().aspectRatio(.60f).clip(RoundedCornerShape(8.dp)).background(PlaylistChip).clickable(onClick = onClick)) {
         AsyncImage(video.thumbnail, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Text(video.title, Modifier.align(Alignment.BottomStart).padding(8.dp), color = Color.White, fontSize = 15.sp,
             lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Box(Modifier.align(Alignment.TopEnd)) { CollectionVideoMenu(onSave, onShare, onRemove) }
+        Box(Modifier.align(Alignment.TopEnd)) {
+            CollectionVideoMenu(
+                isShort = video.isShort,
+                onSave = onSave,
+                onShare = onShare,
+                onRemove = onRemove,
+                onPlayNextInQueue = onPlayNextInQueue,
+                onPlayLastInQueue = onPlayLastInQueue,
+            )
+        }
     }
 }
 
 @Composable
-private fun CollectionVideoMenu(onSave: () -> Unit, onShare: () -> Unit, onRemove: () -> Unit) {
+private fun CollectionVideoMenu(
+    isShort: Boolean,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onRemove: () -> Unit,
+    onPlayNextInQueue: (() -> Unit)? = null,
+    onPlayLastInQueue: (() -> Unit)? = null,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreHoriz, "Video options", tint = Color.White) }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        FlufMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (!isShort) {
+                onPlayNextInQueue?.let { playNext ->
+                    DropdownMenuItem(
+                        text = { Text("Play next in queue") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null) },
+                        onClick = { open = false; playNext() },
+                    )
+                }
+                onPlayLastInQueue?.let { playLast ->
+                    DropdownMenuItem(
+                        text = { Text("Play last in queue") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
+                        onClick = { open = false; playLast() },
+                    )
+                }
+            }
             DropdownMenuItem(text = { Text("Save to playlist") }, onClick = { open = false; onSave() })
             DropdownMenuItem(text = { Text("Share") }, onClick = { open = false; onShare() })
             DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = { open = false; onRemove() })

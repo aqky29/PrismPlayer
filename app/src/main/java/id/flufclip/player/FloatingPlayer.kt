@@ -137,7 +137,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 @Composable internal fun FloatingPlayer(
     player: ExoPlayer, title: String, zoomKey: String, locked: Boolean, onUnlock: () -> Unit, isLive: Boolean, autoplay: Boolean, hasSubtitles: Boolean, subtitlesEnabled: Boolean, previewFrames: List<org.schabi.newpipe.extractor.stream.Frameset>, segments: List<org.schabi.newpipe.extractor.stream.StreamSegment>,
     fullscreen: Boolean, minimized: Boolean, progress: Float, travelDistance: androidx.compose.ui.unit.Dp, miniState: MiniPlayerState,
-    modifier: Modifier, fullscreenTransitioning: Boolean = false, fullscreenChat: Boolean = true, onFullscreenChatChange: ((Boolean) -> Unit)? = null, recovering: Boolean = false, onRetryPlayback: (() -> Unit)? = null, onChapters: (() -> Unit)? = null, chatState: LiveChatState? = null, channelName: String? = null, moreVideos: List<StreamInfoItem> = emptyList(), onMoreVideo: ((StreamInfoItem) -> Unit)? = null, onCast: (() -> Unit)? = null, actions: FullscreenActions? = null, commentsPanel: (@Composable (Modifier) -> Unit)? = null, onNext: (() -> Unit)?, onPrevious: (() -> Unit)?, onAutoplay: () -> Unit, onSubtitles: () -> Unit, onBack: () -> Unit, onSettings: () -> Unit, onFullscreen: () -> Unit,
+    modifier: Modifier, fullscreenTransitioning: Boolean = false, fullscreenChat: Boolean = true, onFullscreenChatChange: ((Boolean) -> Unit)? = null, recovering: Boolean = false, onRetryPlayback: (() -> Unit)? = null, upcoming: VideoRepository.UpcomingStreamInfo? = null, checkingUpcoming: Boolean = false, onCheckUpcoming: (() -> Unit)? = null, onChapters: (() -> Unit)? = null, chatState: LiveChatState? = null, channelName: String? = null, moreVideos: List<StreamInfoItem> = emptyList(), onMoreVideo: ((StreamInfoItem) -> Unit)? = null, onCast: (() -> Unit)? = null, actions: FullscreenActions? = null, commentsPanel: (@Composable (Modifier) -> Unit)? = null, onNext: (() -> Unit)?, onPrevious: (() -> Unit)?, onAutoplay: () -> Unit, onSubtitles: () -> Unit, onBack: () -> Unit, onSettings: () -> Unit, onFullscreen: () -> Unit,
     onExpand: () -> Unit, onClose: () -> Unit, onDrag: (Float) -> Unit, onCancelDrag: () -> Unit, onRelease: (Float, Float) -> Unit
 ) {
     // Pinch-to-fill state is per player surface; the view is scaled and clipped by its host so the
@@ -146,7 +146,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val zoomScope = rememberCoroutineScope()
     SideEffect { videoZoom.bindScope(zoomScope) }
     val zoomHud = remember { mutableStateOf<String?>(null) }
-    var origin by remember { mutableStateOf(Offset.Zero) }
+    val originRef = remember { object { var value = Offset.Zero } }
     val density = LocalDensity.current
     val miniGestureModifier = rememberMiniPlayerGesture(minimized && !locked, miniState, onExpand)
 
@@ -161,7 +161,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         state = videoZoom,
         enabled = true,
         videoAspect = { videoAspectOf(player.videoFormat) },
-        rootOffset = { origin },
+        rootOffset = { originRef.value },
         travelDistance = { with(density) { travelDistance.toPx() } },
         onSwipeDrag = onDrag,
         onSwipeRelease = onRelease,
@@ -192,13 +192,18 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             }
         }
     }
-    val corner = 12.dp * progress
+    val cornerDp = (12f * progress).toInt().dp
+    val playerShape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
+    val shadowPx = with(density) { 6.dp.toPx() }
     val hasChat = isLive || (chatState?.hasChat == true)
     BoxWithConstraints(
         modifier
-            .onGloballyPositioned { origin = it.positionInRoot() }
-            .shadow(6.dp * progress, RoundedCornerShape(corner))
-            .clip(RoundedCornerShape(corner))
+            .onGloballyPositioned { originRef.value = it.positionInRoot() }
+            .graphicsLayer {
+                shadowElevation = if (progress >= 0.99f) shadowPx else 0f
+                shape = playerShape
+                clip = progress > 0.01f
+            }
             .background(Color.Black)
     ) {
         val inFullscreenDock = fullscreen && !fullscreenTransitioning && progress < .1f && !locked
@@ -234,13 +239,13 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     update = { host ->
                         val view = host.getChildAt(0) as? PlayerView
                         if (view != null) {
-                            view.player = player
-                            view.useController = false
+                            if (view.player !== player) view.player = player
+                            if (view.useController) view.useController = false
                             videoZoom.setVideoAspect(videoAspectOf(player.videoFormat))
                             videoZoom.attach(view)
                         }
                         val targetRadius = with(density) { (12.dp * progress).toPx() }
-                        if (cornerOutlineProvider.radiusPx != targetRadius) {
+                        if (kotlin.math.abs(cornerOutlineProvider.radiusPx - targetRadius) >= 0.5f) {
                             cornerOutlineProvider.radiusPx = targetRadius
                             host.invalidateOutline()
                         }
@@ -250,7 +255,23 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                     onRelease = { host -> (host.getChildAt(0) as? PlayerView)?.player = null },
                     modifier = Modifier.fillMaxSize().onSizeChanged { videoZoom.setViewport(it) }
                 )
-                if (locked) {
+                if (upcoming != null) {
+                    UpcomingPlayerOverlay(
+                        upcoming = upcoming,
+                        videoUrl = zoomKey,
+                        title = title,
+                        channelName = channelName,
+                        fullscreen = fullscreen,
+                        minimized = minimized,
+                        progress = progress,
+                        checking = checkingUpcoming,
+                        gestureModifier = miniGestureModifier,
+                        onBack = onBack,
+                        onFullscreen = onFullscreen,
+                        onClose = onClose,
+                        onCheckNow = onCheckUpcoming,
+                    )
+                } else if (locked) {
                     var showUnlock by remember { mutableStateOf(true) }
                     LaunchedEffect(showUnlock) { if (showUnlock) { delay(3000); showUnlock = false } }
                     Box(Modifier.fillMaxSize().clickable { showUnlock = true }, contentAlignment = Alignment.Center) {
@@ -299,6 +320,381 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                         .width(chatWidth)
                         .fillMaxHeight()
                 )
+            }
+        }
+    }
+}
+
+private const val UPCOMING_REMINDER_PREFS = "upcoming_reminders"
+private const val UPCOMING_CHANNEL_ID = "upcoming_live_reminders"
+
+internal class UpcomingReminderReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val url = intent.getStringExtra("video_url").orEmpty()
+        val title = intent.getStringExtra("video_title").orEmpty().ifBlank { "Scheduled live" }
+        val channel = intent.getStringExtra("channel_name").orEmpty()
+        val id = videoKey(url).ifBlank { url }
+        context.getSharedPreferences(UPCOMING_REMINDER_PREFS, Context.MODE_PRIVATE).edit().remove(id).apply()
+
+        val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        nm.createNotificationChannel(
+            android.app.NotificationChannel(
+                UPCOMING_CHANNEL_ID,
+                "Scheduled live reminders",
+                android.app.NotificationManager.IMPORTANCE_DEFAULT
+            )
+        )
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_video", url)
+        }
+        val pi = android.app.PendingIntent.getActivity(
+            context,
+            id.hashCode(),
+            openIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val contentText = if (channel.isNotBlank()) "$channel is scheduled to go live now" else "Scheduled live is starting"
+        val notification = android.app.Notification.Builder(context, UPCOMING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(contentText)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(id.hashCode(), notification)
+    }
+}
+
+private fun toggleUpcomingReminder(
+    context: Context,
+    url: String,
+    title: String,
+    channelName: String?,
+    scheduledStartMs: Long,
+    enable: Boolean,
+) {
+    val id = videoKey(url).ifBlank { url }
+    val prefs = context.getSharedPreferences(UPCOMING_REMINDER_PREFS, Context.MODE_PRIVATE)
+    val am = context.getSystemService(android.app.AlarmManager::class.java)
+    val alarmIntent = Intent(context, UpcomingReminderReceiver::class.java).apply {
+        putExtra("video_url", url)
+        putExtra("video_title", title)
+        putExtra("channel_name", channelName.orEmpty())
+    }
+    val pi = android.app.PendingIntent.getBroadcast(
+        context,
+        id.hashCode(),
+        alarmIntent,
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+    )
+    if (enable) {
+        prefs.edit().putBoolean(id, true).apply()
+        if (scheduledStartMs > System.currentTimeMillis()) {
+            am?.set(android.app.AlarmManager.RTC_WAKEUP, scheduledStartMs, pi)
+        }
+        android.widget.Toast.makeText(context, "We'll remind you when this live starts", android.widget.Toast.LENGTH_SHORT).show()
+    } else {
+        prefs.edit().remove(id).apply()
+        am?.cancel(pi)
+        android.widget.Toast.makeText(context, "Reminder removed", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun formatUpcomingHeadline(remainingMs: Long, mainText: String?, reason: String?): String {
+    if (remainingMs > 0L) {
+        val totalSec = remainingMs / 1000L
+        val days = totalSec / 86_400L
+        val hours = totalSec / 3_600L
+        val mins = totalSec / 60L
+        return when {
+            days >= 2L -> "Live in $days days"
+            days == 1L -> "Live in 1 day"
+            hours >= 2L -> "Live in $hours hours"
+            hours == 1L -> "Live in 1 hour"
+            mins >= 2L -> "Live in $mins minutes"
+            mins == 1L -> "Live in 1 minute"
+            else -> "Live in ${totalSec}s"
+        }
+    }
+    if (remainingMs == 0L || (mainText == null && reason == null)) return "Starting soon"
+    return mainText ?: reason ?: "Starting soon"
+}
+
+@Composable
+private fun UpcomingPlayerOverlay(
+    upcoming: VideoRepository.UpcomingStreamInfo,
+    videoUrl: String,
+    title: String,
+    channelName: String?,
+    fullscreen: Boolean,
+    minimized: Boolean,
+    progress: Float,
+    checking: Boolean,
+    gestureModifier: Modifier,
+    onBack: () -> Unit,
+    onFullscreen: () -> Unit,
+    onClose: () -> Unit,
+    onCheckNow: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    val videoId = remember(videoUrl) { videoKey(videoUrl).ifBlank { videoUrl } }
+    var notified by remember(videoId) {
+        mutableStateOf(
+            context.getSharedPreferences(UPCOMING_REMINDER_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(videoId, false)
+        )
+    }
+    val notifyPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            notified = true
+            toggleUpcomingReminder(context, videoUrl, title, channelName, upcoming.scheduledStartMs, true)
+        }
+    }
+    var showControls by remember(videoId) { mutableStateOf(false) }
+    LaunchedEffect(showControls, checking) {
+        if (showControls && !checking) {
+            delay(3_000L)
+            showControls = false
+        }
+    }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(upcoming.scheduledStartMs) {
+        if (upcoming.scheduledStartMs <= 0L) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            val rem = upcoming.scheduledStartMs - nowMs
+            delay(if (rem in 1L..60_000L) 1_000L else 15_000L)
+        }
+    }
+    val remainingMs = if (upcoming.scheduledStartMs > 0L) (upcoming.scheduledStartMs - nowMs).coerceAtLeast(0L) else -1L
+    val headlineText = formatUpcomingHeadline(remainingMs, upcoming.mainText, upcoming.reason)
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .then(
+                if (!minimized && progress < .1f) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showControls = !showControls }
+                } else Modifier
+            )
+    ) {
+        if (!upcoming.thumbnailUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = upcoming.thumbnailUrl,
+                contentDescription = title,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (minimized && progress > .9f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).then(gestureModifier)) {
+                Text(
+                    text = "Upcoming",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClose)
+                        .semantics { contentDescription = "Close miniplayer" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painterResource(R.drawable.yt_mini_close),
+                        null,
+                        Modifier.size(24.dp),
+                        colorFilter = ColorFilter.tint(Color.White)
+                    )
+                }
+            }
+        } else if (progress < .1f) {
+            if (showControls || fullscreen || checking) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = if (fullscreen) 12.dp else 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onBack)
+                            .semantics { contentDescription = "Minimize video" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painterResource(R.drawable.yt_chevron_down),
+                                null,
+                                Modifier.size(22.dp),
+                                colorFilter = ColorFilter.tint(Color.White)
+                            )
+                        }
+                    }
+                    if (fullscreen) {
+                        Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!channelName.isNullOrBlank()) {
+                                Text(channelName, color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (onCheckNow != null) {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !checking, onClick = onCheckNow)
+                                .semantics { contentDescription = "Check now" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (checking) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                                } else {
+                                    Image(
+                                        painterResource(R.drawable.yt_replay),
+                                        null,
+                                        Modifier.size(20.dp),
+                                        colorFilter = ColorFilter.tint(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onFullscreen)
+                            .semantics { contentDescription = if (fullscreen) "Exit full screen" else "Full screen" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painterResource(if (fullscreen) R.drawable.yt_fullscreen_exit else R.drawable.yt_fullscreen),
+                                null,
+                                Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = if (fullscreen) 16.dp else 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = headlineText,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val sub = upcoming.subtitleText ?: upcoming.reason?.takeIf { it != headlineText }
+                    if (!sub.isNullOrBlank()) {
+                        Text(
+                            text = sub,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            if (notified) {
+                                notified = false
+                                toggleUpcomingReminder(context, videoUrl, title, channelName, upcoming.scheduledStartMs, false)
+                            } else if (
+                                android.os.Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifyPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                notified = true
+                                toggleUpcomingReminder(context, videoUrl, title, channelName, upcoming.scheduledStartMs, true)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (notified) Color.White else Color.White.copy(alpha = 0.16f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (notified) Icons.Default.NotificationsActive else Icons.Outlined.Notifications,
+                            contentDescription = null,
+                            tint = if (notified) Color.Black else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (notified) "Notification on" else "Notify me",
+                            color = if (notified) Color.Black else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
         }
     }

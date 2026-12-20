@@ -92,6 +92,7 @@ internal fun isInlineFeedCandidate(item: StreamInfoItem): Boolean {
     if (item.isShortFormContent) return false
     val meta = HomeFeed.metaOf(item.url)
     if (meta?.isPlaylist == true) return false
+    if (isUpcomingLiveStream(item, meta)) return false
     return true
 }
 
@@ -114,13 +115,17 @@ internal fun isInlinePlaybackEligible(
     hasBrowseChannel: Boolean,
     hasBrowsePlaylist: Boolean,
     dualModeEnabled: Boolean = false,
+    showSettings: Boolean = false,
+    inlinePlaybackAllowed: Boolean = true,
 ): Boolean =
-    !dualModeEnabled &&
+    inlinePlaybackAllowed &&
+        !dualModeEnabled &&
         !hasSelectedVideo &&
         !hasPendingVideo &&
         !shortsMode &&
         !inPip &&
         !showHistory &&
+        !showSettings &&
         !hasAccountPlaylist &&
         !showLoginDialog &&
         !showAccountDialog &&
@@ -290,69 +295,6 @@ internal fun BoxScope.InlinePlayerOverlay(
     onSeekTo: (Long) -> Unit,
     onSeekToLiveEdge: () -> Unit = { player.seekToDefaultPosition() },
 ) {
-    val liveWindow = remember { Timeline.Window() }
-    var timeline by remember(player, isLive) {
-        mutableStateOf(
-            InlineTimelineState(
-                isLive = isLive,
-                isDvr = false,
-                canSeek = false,
-                showScrubber = false,
-                behindLive = false,
-                barPositionMs = 0L,
-                barBufferedMs = 0L,
-                barDurationMs = 0L,
-            )
-        )
-    }
-    var scrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(player, isReady, isLive) {
-        var previousDuration = 0L
-        var lastMediaId: String? = null
-        while (true) {
-            if (!scrubbing) {
-                val mediaId = player.currentMediaItem?.mediaId
-                if (mediaId != lastMediaId) {
-                    lastMediaId = mediaId
-                    previousDuration = 0L
-                }
-                val measuredDur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
-                if (measuredDur != null) previousDuration = measuredDur
-                val effectiveDur = measuredDur
-                    ?: if (!isLive && mediaId != null && player.playbackState == Player.STATE_BUFFERING) previousDuration else 0L
-
-                val currentTimeline = player.currentTimeline
-                val index = player.currentMediaItemIndex
-                val hasWindow = !currentTimeline.isEmpty && index in 0 until currentTimeline.windowCount
-                val winDuration = if (hasWindow) {
-                    currentTimeline.getWindow(index, liveWindow).durationMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
-                } else 0L
-                val winDefaultPos = if (hasWindow) {
-                    liveWindow.defaultPositionMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
-                } else 0L
-                val targetOffset = if (hasWindow) {
-                    liveWindow.liveConfiguration?.targetOffsetMs?.takeIf { it > 0L && it != C.TIME_UNSET } ?: C.TIME_UNSET
-                } else C.TIME_UNSET
-                val effectiveLive = isLive || player.isCurrentMediaItemLive
-
-                timeline = computeInlineTimelineState(
-                    isLive = effectiveLive,
-                    positionMs = player.currentPosition.coerceAtLeast(0L),
-                    durationMs = effectiveDur,
-                    bufferedMs = player.bufferedPosition.coerceAtLeast(0L),
-                    windowDurationMs = winDuration,
-                    windowDefaultPositionMs = winDefaultPos,
-                    isSeekable = player.isCurrentMediaItemSeekable,
-                    liveOffsetMs = player.currentLiveOffset.let { if (it == C.TIME_UNSET) -1L else it },
-                    targetOffsetMs = targetOffset,
-                )
-            }
-            delay(250L)
-        }
-    }
-
     if (isReady) {
         AndroidView(
             factory = { ctx ->
@@ -403,6 +345,104 @@ internal fun BoxScope.InlinePlayerOverlay(
                 tint = Color.White,
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+
+    InlineTimelineOverlay(
+        player = player,
+        isReady = isReady,
+        isLive = isLive,
+        previewFrames = previewFrames,
+        onSeekTo = onSeekTo,
+        onSeekToLiveEdge = onSeekToLiveEdge,
+    )
+}
+
+@Composable
+private fun BoxScope.InlineTimelineOverlay(
+    player: ExoPlayer,
+    isReady: Boolean,
+    isLive: Boolean,
+    previewFrames: List<Frameset>,
+    onSeekTo: (Long) -> Unit,
+    onSeekToLiveEdge: () -> Unit,
+) {
+    val liveWindow = remember { Timeline.Window() }
+    var timeline by remember(player, isLive) {
+        mutableStateOf(
+            InlineTimelineState(
+                isLive = isLive,
+                isDvr = false,
+                canSeek = false,
+                showScrubber = false,
+                behindLive = false,
+                barPositionMs = 0L,
+                barBufferedMs = 0L,
+                barDurationMs = 0L,
+            )
+        )
+    }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var playing by remember(player) { mutableStateOf(player.isPlaying) }
+    var buffering by remember(player) { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onPlaybackStateChanged(playbackState: Int) { buffering = playbackState == Player.STATE_BUFFERING }
+        }
+        player.addListener(listener)
+        playing = player.isPlaying
+        buffering = player.playbackState == Player.STATE_BUFFERING
+        onDispose { player.removeListener(listener) }
+    }
+
+    LaunchedEffect(player, isReady, isLive, playing, buffering) {
+        var previousDuration = 0L
+        var lastMediaId: String? = null
+        fun sync() {
+            if (scrubbing) return
+            val mediaId = player.currentMediaItem?.mediaId
+            if (mediaId != lastMediaId) {
+                lastMediaId = mediaId
+                previousDuration = 0L
+            }
+            val measuredDur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            if (measuredDur != null) previousDuration = measuredDur
+            val effectiveDur = measuredDur
+                ?: if (!isLive && mediaId != null && player.playbackState == Player.STATE_BUFFERING) previousDuration else 0L
+
+            val currentTimeline = player.currentTimeline
+            val index = player.currentMediaItemIndex
+            val hasWindow = !currentTimeline.isEmpty && index in 0 until currentTimeline.windowCount
+            val winDuration = if (hasWindow) {
+                currentTimeline.getWindow(index, liveWindow).durationMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+            } else 0L
+            val winDefaultPos = if (hasWindow) {
+                liveWindow.defaultPositionMs.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+            } else 0L
+            val targetOffset = if (hasWindow) {
+                liveWindow.liveConfiguration?.targetOffsetMs?.takeIf { it > 0L && it != C.TIME_UNSET } ?: C.TIME_UNSET
+            } else C.TIME_UNSET
+            val effectiveLive = isLive || player.isCurrentMediaItemLive
+
+            timeline = computeInlineTimelineState(
+                isLive = effectiveLive,
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                durationMs = effectiveDur,
+                bufferedMs = player.bufferedPosition.coerceAtLeast(0L),
+                windowDurationMs = winDuration,
+                windowDefaultPositionMs = winDefaultPos,
+                isSeekable = player.isCurrentMediaItemSeekable,
+                liveOffsetMs = player.currentLiveOffset.let { if (it == C.TIME_UNSET) -1L else it },
+                targetOffsetMs = targetOffset,
+            )
+        }
+        sync()
+        while (isReady && (playing || buffering)) {
+            delay(if (playing) 350L else 500L)
+            sync()
         }
     }
 

@@ -22,6 +22,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -144,11 +149,18 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         info.streamType == org.schabi.newpipe.extractor.stream.StreamType.POST_LIVE_AUDIO_STREAM
     val showReplayChat = !isLive && (chatState.hasChat || (isPostLive && chatState.error == null))
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)) {
-        DescriptionTeaser(info, onDescription)
+        DescriptionTeaser(info, onDescription, likeDelta = engagement.likeDelta)
 
-        // YouTube Modern: Baris tunggal terpadu (Avatar + Subscribe di kiri, Action Icons di kanan)
+        // YouTube Compactify: Baris tunggal non-scrollable (Avatar + Subscribe + Join/Member di kiri, Icon Actions + Overflow di kanan)
         val channelAvailable = !info.uploaderUrl.isNullOrBlank()
         val channelAvatar = rememberAvatarUrl(info.uploaderAvatars.lastOrNull()?.url, info.uploaderUrl)
+        LaunchedEffect(info.uploaderUrl, downloaded) {
+            val url = info.uploaderUrl
+            if (!downloaded && !isLive && !url.isNullOrBlank()) VideoRepository.liveFromChannels(listOf(url))
+        }
+        val channelLive = isLive || VideoRepository.liveUrlOfChannel(info.uploaderUrl) != null
+        // Join baru tampil setelah subscribe (atau kalau sudah member); sebelum itu fokus ke tombol Subscribe.
+        val showJoin = engagement.hasMembership && (engagement.subscribed || engagement.isMember)
         val downloadContext = LocalContext.current
         val localRevision by SavedDownloads.revision.collectAsState()
         val localCopy = remember(info.url, localRevision) { SavedDownloads.list(downloadContext).firstOrNull { it.video.sourceUrl.isNotBlank() && videoKey(it.video.sourceUrl) == videoKey(info.url) } }
@@ -157,95 +169,187 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
         val isDownloading = activeDownload.running && activeDownload.video?.sourceUrl?.takeIf { it.isNotBlank() }?.let { videoKey(it) == videoKey(info.url) } == true
 
         var showMoreSheet by remember { mutableStateOf(false) }
-        val likeLabel = (if (info.likeCount >= 0) formatCount((info.likeCount + engagement.likeDelta).coerceAtLeast(0)) else "Like") +
-            if (engagement.ratingUncertain) "?" else ""
+        val handleDownloadClick = {
+            if (isDownloading) SavedDownloads.open(downloadContext)
+            else if (!downloaded && localCopy != null) SavedDownloads.open(downloadContext, localCopy)
+            else onDownload()
+        }
+        val orderedActions = remember(isLive, askAvailable) {
+            buildList {
+                add(CompactWatchAction.LIKE)
+                add(CompactWatchAction.DISLIKE)
+                add(CompactWatchAction.SHARE)
+                if (!isLive) add(CompactWatchAction.DOWNLOAD)
+                if (askAvailable) add(CompactWatchAction.ASK)
+                add(CompactWatchAction.SAVE)
+            }
+        }
+        var overflowActions by remember { mutableStateOf<List<CompactWatchAction>>(emptyList()) }
 
-        Row(
+        BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(top = 6.dp)
         ) {
+            // Mengikuti compactify_video_action_bar & compact_avatar_subscribe_button:
+            // slot 41dp (48dp di layar >=600dp), tinggi sentuh 48dp, avatar 40dp, pill compact 32dp, dan pembatasan lebar kiri dinamis.
+            val slotWidth = compactWatchActionSlotWidth(maxWidth)
+            val touchHeight = YtStandardTouchTarget
+            val avatarSize = YtAvatarSize.COMFORTABLE
+            val subscribeEst = if (engagement.subscribed) 58.dp else 94.dp
+            val membershipEst = when {
+                !showJoin -> 0.dp
+                engagement.isMember -> 82.dp
+                else -> 58.dp
+            }
+            val naturalLeft = avatarSize.dp + 6.dp + subscribeEst + membershipEst + 12.dp
+            val minRightReserve = slotWidth + if (orderedActions.size > 1) slotWidth else 0.dp
+            val leftMaxWidth = (maxWidth - minRightReserve).coerceAtLeast(avatarSize.dp + 6.dp + subscribeEst)
+            val effectiveLeft = minOf(naturalLeft, leftMaxWidth)
+            val availableRight = (maxWidth - effectiveLeft - slotWidth).coerceAtLeast(0.dp)
+            val widthActionCap = if (maxWidth >= 528.dp) orderedActions.size else minOf(4, orderedActions.size)
+            val maxVisible = (availableRight / slotWidth).toInt().coerceIn(1, minOf(widthActionCap, orderedActions.size))
+            val visibleActions = orderedActions.take(maxVisible)
+            val pushedOver = orderedActions.drop(maxVisible)
+            SideEffect { overflowActions = pushedOver }
+
             Row(
                 Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = channelAvailable, onClick = onChannel)
-                    .padding(vertical = 4.dp),
+                    .fillMaxWidth()
+                    .heightIn(min = touchHeight),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Avatar(channelAvatar, info.uploaderName, 40)
-                Column(Modifier.padding(start = 10.dp, end = 8.dp)) {
-                    Text(
-                        text = info.uploaderName.orEmpty(),
-                        color = TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier.widthIn(max = leftMaxWidth),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = avatarSize.dp, height = touchHeight)
+                            .clip(CircleShape)
+                            .semantics { role = Role.Button; contentDescription = info.uploaderName ?: "Channel" }
+                            .clickable(enabled = channelAvailable, onClick = onChannel),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (channelLive) {
+                            Avatar(
+                                channelAvatar,
+                                info.uploaderName,
+                                avatarSize.intDp - 4,
+                                Modifier.border(1.5.dp, Accent, CircleShape).padding(2.dp)
+                            )
+                            Text(
+                                text = "LIVE",
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                lineHeight = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.3.sp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 7.dp)
+                                    .background(LiveBadgeRed, RoundedCornerShape(3.dp))
+                                    .border(1.dp, Background, RoundedCornerShape(3.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        } else {
+                            Avatar(channelAvatar, info.uploaderName, avatarSize.intDp)
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = showJoin,
+                        enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+                        exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut()
+                    ) {
+                        WatchMembershipPill(
+                            isMember = engagement.isMember,
+                            label = engagement.membershipLabel,
+                            onClick = { engagement.onMembership?.invoke() ?: onChannel() }
+                        )
+                    }
+                    SubscribeButton(
+                        subscribed = engagement.subscribed,
+                        onSubscribe = engagement.onSubscribe,
+                        onUnsubscribe = engagement.onUnsubscribe,
+                        uncertain = engagement.subscriptionUncertain,
+                        channelName = info.uploaderName,
+                        notificationPreference = engagement.notificationPreference,
+                        onNotificationPreference = engagement.onNotificationPreference,
+                        compact = true
                     )
-                    if (info.uploaderSubscriberCount >= 0) {
-                        Text(
-                            text = "${formatCount(info.uploaderSubscriberCount)} subscribers",
-                            color = TextSecondary,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    visibleActions.forEach { action ->
+                        when (action) {
+                            CompactWatchAction.LIKE -> AnimatedLikeButton(
+                                liked = engagement.rating == 1,
+                                onLike = engagement.onLike,
+                                slotWidth = slotWidth,
+                                slotHeight = touchHeight,
+                                iconSize = 21.dp
+                            )
+                            CompactWatchAction.DISLIKE -> CompactWatchIconButton(
+                                icon = R.drawable.yt_w_dislike.takeIf { engagement.rating != -1 } ?: R.drawable.yt_w_dislike_on,
+                                contentDescription = if (engagement.rating == -1) "Disliked" else "Dislike",
+                                selected = engagement.rating == -1,
+                                slotWidth = slotWidth,
+                                slotHeight = touchHeight,
+                                onClick = engagement.onDislike
+                            )
+                            CompactWatchAction.SHARE -> CompactWatchIconButton(
+                                icon = R.drawable.yt_w_share,
+                                contentDescription = "Share",
+                                slotWidth = slotWidth,
+                                slotHeight = touchHeight,
+                                onClick = onShare
+                            )
+                            CompactWatchAction.DOWNLOAD -> CompactWatchIconButton(
+                                icon = if (isDownloaded) R.drawable.yt_watch_downloaded_arrow else R.drawable.yt_w_download,
+                                contentDescription = when {
+                                    isDownloading -> "Downloading"
+                                    isDownloaded -> "Downloaded"
+                                    else -> "Download"
+                                },
+                                selected = isDownloaded || isDownloading,
+                                tint = if (isDownloaded || isDownloading) CallToActionBlue else TextPrimary,
+                                slotWidth = slotWidth,
+                                slotHeight = touchHeight,
+                                onClick = handleDownloadClick
+                            )
+                            CompactWatchAction.ASK -> CompactWatchIconButton(
+                                icon = R.drawable.yt_w_spark,
+                                contentDescription = "Ask",
+                                slotWidth = slotWidth,
+                                slotHeight = touchHeight,
+                                onClick = onAsk
+                            )
+                            CompactWatchAction.SAVE -> CompactWatchIconButton(
+                                icon = if (engagement.saved) R.drawable.yt_w_save_on else R.drawable.yt_w_save,
+                                contentDescription = if (engagement.saved) "Saved" else "Save",
+                                selected = engagement.saved,
+                                slotWidth = slotWidth,
+                                slotHeight = touchHeight,
+                                onClick = engagement.onSave
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showMoreSheet = true },
+                        modifier = Modifier.size(width = slotWidth, height = touchHeight)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = "More actions",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
-            SubscribeButton(
-                subscribed = engagement.subscribed,
-                onSubscribe = engagement.onSubscribe,
-                onUnsubscribe = engagement.onUnsubscribe,
-                uncertain = engagement.subscriptionUncertain,
-                channelName = info.uploaderName,
-                notificationPreference = engagement.notificationPreference,
-                onNotificationPreference = engagement.onNotificationPreference
-            )
-        }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LikeDislikePill(
-                likeLabel = likeLabel,
-                rating = engagement.rating,
-                onLike = engagement.onLike,
-                onDislike = engagement.onDislike
-            )
-            WatchChip(R.drawable.yt_w_share, "Share", onShare)
-            if (askAvailable) WatchChip(R.drawable.yt_w_spark, "Ask", onAsk)
-            if (!isLive) {
-                WatchChip(
-                    icon = if (isDownloaded) R.drawable.yt_watch_downloaded_arrow else R.drawable.yt_w_download,
-                    label = when {
-                        isDownloading -> "Downloading…"
-                        isDownloaded -> "Downloaded"
-                        else -> "Download"
-                    },
-                    onClick = {
-                        if (isDownloading) SavedDownloads.open(downloadContext)
-                        else if (!downloaded && localCopy != null) SavedDownloads.open(downloadContext, localCopy)
-                        else onDownload()
-                    },
-                    selected = isDownloaded
-                )
-            }
-            WatchChip(
-                icon = if (engagement.saved) R.drawable.yt_w_save_on else R.drawable.yt_w_save,
-                label = if (engagement.saved) "Saved" else "Save",
-                onClick = engagement.onSave,
-                selected = engagement.saved
-            )
-            WatchChip(R.drawable.yt_reel_more, "More", { showMoreSheet = true })
         }
 
         if (showMoreSheet) {
@@ -256,11 +360,14 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 saved = engagement.saved,
                 duration = info.duration,
                 isLive = isLive,
-                onDownload = {
-                    if (isDownloading) SavedDownloads.open(downloadContext)
-                    else if (!downloaded && localCopy != null) SavedDownloads.open(downloadContext, localCopy)
-                    else onDownload()
-                },
+                overflowActions = overflowActions,
+                rating = engagement.rating,
+                askAvailable = askAvailable,
+                onLike = engagement.onLike,
+                onDislike = engagement.onDislike,
+                onShare = onShare,
+                onAsk = onAsk,
+                onDownload = handleDownloadClick,
                 onSave = engagement.onSave,
                 onCopy = onCopy,
                 onClip = onClip,
@@ -268,8 +375,10 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             )
         }
         if (isLive) {
-            Box(Modifier.padding(top = 14.dp)) {
-                LiveChatTeaser(chatState, isLive = true, onClick = onChat, subscribed = engagement.subscribed)
+            if (!(wide && chatOpen)) {
+                Box(Modifier.padding(top = 14.dp)) {
+                    LiveChatTeaser(chatState, isLive = true, onClick = onChat, subscribed = engagement.subscribed)
+                }
             }
         } else {
             val openComments = { if (comments.error != null && comments.info == null) comments.retry(); onComments() }
@@ -289,6 +398,103 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     }
 }
 
+internal enum class CompactWatchAction {
+    LIKE, DISLIKE, SHARE, DOWNLOAD, ASK, SAVE
+}
+
+@Composable private fun CompactWatchIconButton(
+    icon: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    selected: Boolean = false,
+    tint: Color = TextPrimary,
+    slotWidth: Dp = YtCompactBarSlotWidth,
+    slotHeight: Dp = YtStandardTouchTarget
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(width = slotWidth, height = slotHeight)
+            .semantics { this.selected = selected }
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(21.dp)
+        )
+    }
+}
+
+@Composable private fun WatchMembershipPill(
+    isMember: Boolean,
+    label: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pillLabel = if (isMember) {
+        val raw = label?.trim().orEmpty()
+        when {
+            raw.equals("See perks", ignoreCase = true) || raw.equals("View perks", ignoreCase = true) -> "Perks"
+            raw.equals("Upgrade", ignoreCase = true) -> "Member"
+            raw.isNotBlank() && raw.length <= 10 -> raw
+            else -> "Member"
+        }
+    } else {
+        label?.trim()?.takeIf { it.isNotBlank() && it.length <= 10 } ?: "Join"
+    }
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .heightIn(min = YtStandardTouchTarget)
+            .clip(shape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = if (isMember) "Channel member, $pillLabel" else pillLabel
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .height(YtCompactPillHeight)
+                .clip(shape)
+                .background(if (isMember) Surface else TextPrimary)
+                .then(
+                    if (isMember) Modifier.border(1.dp, MembershipGreen.copy(alpha = 0.55f), shape) else Modifier
+                )
+                .padding(horizontal = if (isMember) 9.dp else 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (isMember) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(MembershipGreen),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = Background,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+            Text(
+                text = pillLabel,
+                color = if (isMember) MembershipGreen else Background,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun WatchMoreBottomSheet(
     videoUrl: String = "",
@@ -297,6 +503,13 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     saved: Boolean,
     duration: Long,
     isLive: Boolean,
+    overflowActions: List<CompactWatchAction> = emptyList(),
+    rating: Int = 0,
+    askAvailable: Boolean = false,
+    onLike: () -> Unit = {},
+    onDislike: () -> Unit = {},
+    onShare: () -> Unit = {},
+    onAsk: () -> Unit = {},
     onDownload: () -> Unit,
     onSave: () -> Unit,
     onCopy: () -> Unit,
@@ -306,14 +519,14 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     val context = LocalContext.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Surface,
+        containerColor = SurfaceElevated,
         contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         dragHandle = {
             Box(
                 Modifier
-                    .padding(vertical = 10.dp)
-                    .size(width = 40.dp, height = 4.dp)
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .size(width = 36.dp, height = 4.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(DragHandleInk)
             )
@@ -324,16 +537,44 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp)
                 .navigationBarsPadding()
-                .padding(bottom = 16.dp)
+                .padding(bottom = 12.dp)
         ) {
+            if (CompactWatchAction.LIKE in overflowActions) {
+                WatchSheetOption(
+                    icon = painterResource(if (rating == 1) R.drawable.yt_w_like_on else R.drawable.yt_w_like),
+                    label = if (rating == 1) "Liked" else "Like",
+                    onClick = { onDismiss(); onLike() }
+                )
+            }
+            if (CompactWatchAction.DISLIKE in overflowActions) {
+                WatchSheetOption(
+                    icon = painterResource(if (rating == -1) R.drawable.yt_w_dislike_on else R.drawable.yt_w_dislike),
+                    label = if (rating == -1) "Disliked" else "Dislike",
+                    onClick = { onDismiss(); onDislike() }
+                )
+            }
+            if (CompactWatchAction.SHARE in overflowActions) {
+                WatchSheetOption(
+                    icon = painterResource(R.drawable.yt_w_share),
+                    label = "Share",
+                    onClick = { onDismiss(); onShare() }
+                )
+            }
+            if (askAvailable && CompactWatchAction.ASK in overflowActions) {
+                WatchSheetOption(
+                    icon = painterResource(R.drawable.yt_w_spark),
+                    label = "Ask",
+                    onClick = { onDismiss(); onAsk() }
+                )
+            }
             WatchSheetOption(
                 icon = painterResource(if (saved) R.drawable.yt_w_save_on else R.drawable.yt_w_save),
                 label = if (saved) "Saved to playlist" else "Save",
                 onClick = { onDismiss(); onSave() }
             )
-            if (!isLive) {
+            if (!isLive && (CompactWatchAction.DOWNLOAD in overflowActions || isDownloaded || isDownloading)) {
                 WatchSheetOption(
-                    icon = painterResource(R.drawable.yt_w_download),
+                    icon = painterResource(if (isDownloaded) R.drawable.yt_watch_downloaded_arrow else R.drawable.yt_w_download),
                     label = if (isDownloading) "Downloading..." else if (isDownloaded) "Downloaded" else "Download",
                     onClick = { onDismiss(); onDownload() }
                 )
@@ -370,8 +611,8 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -380,13 +621,13 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
             painter = icon,
             contentDescription = null,
             tint = TextPrimary,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(24.dp)
         )
-        Spacer(Modifier.width(18.dp))
+        Spacer(Modifier.width(20.dp))
         Text(
             text = label,
             color = TextPrimary,
-            fontSize = 15.sp,
+            fontSize = 15.5.sp,
             fontWeight = FontWeight.Medium
         )
     }
@@ -399,6 +640,10 @@ internal class WatchEngagement(
     val likeDelta: Int = 0, val ratingUncertain: Boolean = false, val subscriptionUncertain: Boolean = false,
     val notificationPreference: NotificationPreference = NotificationPreference.PERSONALIZED,
     val onNotificationPreference: (NotificationPreference) -> Unit = {},
+    val hasMembership: Boolean = false,
+    val isMember: Boolean = false,
+    val membershipLabel: String? = null,
+    val onMembership: (() -> Unit)? = null,
 )
 
 @Composable internal fun WatchChip(icon: Int, label: String, onClick: () -> Unit, selected: Boolean = false) {
@@ -437,7 +682,10 @@ internal class WatchEngagement(
 @Composable internal fun AnimatedLikeButton(
     liked: Boolean,
     onLike: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    slotWidth: Dp = 44.dp,
+    slotHeight: Dp = 44.dp,
+    iconSize: Dp = 20.dp
 ) {
     val reduceMotion = rememberReduceMotion()
     val coroutineScope = rememberCoroutineScope()
@@ -465,7 +713,7 @@ internal class WatchEngagement(
     }
 
     Box(
-        modifier = modifier.size(44.dp),
+        modifier = modifier.size(width = slotWidth, height = slotHeight),
         contentAlignment = Alignment.Center
     ) {
         val progress = burstProgress.value
@@ -498,14 +746,14 @@ internal class WatchEngagement(
                 if (!liked) triggerLikeAnimation()
                 onLike()
             },
-            modifier = Modifier.size(44.dp)
+            modifier = Modifier.size(width = slotWidth, height = slotHeight)
         ) {
             Icon(
                 painter = painterResource(if (liked) R.drawable.yt_w_like_on else R.drawable.yt_w_like),
                 contentDescription = if (liked) "Liked" else "Like",
                 tint = TextPrimary,
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(iconSize)
                     .graphicsLayer {
                         scaleX = scale.value
                         scaleY = scale.value

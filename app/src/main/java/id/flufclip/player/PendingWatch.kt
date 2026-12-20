@@ -138,9 +138,9 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 internal data class PendingVideo(val url: String, val title: String = "", val uploader: String = "", val thumbnail: String? = null, val avatar: String? = null, val resumeLocal: Boolean = true, val resumePositionMs: Long? = null, val error: String? = null)
 
 /** Watch details shown while the stream information is loading. The player is drawn separately so it can move. */
-@Composable internal fun PendingWatchScreen(pending: PendingVideo, watchAlpha: Float, watchOffset: Float) {
+@Composable internal fun PendingWatchScreen(pending: PendingVideo, watchAlpha: () -> Float, watchOffset: () -> Float) {
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-        .graphicsLayer { alpha = watchAlpha; translationY = size.height * watchOffset }
+        .graphicsLayer { alpha = watchAlpha(); translationY = size.height * watchOffset() }
         .background(Background)
         .semantics { if (pending.error == null) contentDescription = "Loading video" }
         .pointerInput(Unit) { detectTapGestures { } }) {
@@ -234,16 +234,22 @@ internal data class PendingVideo(val url: String, val title: String = "", val up
     onClose: () -> Unit, onRetry: () -> Unit, onDrag: (Float) -> Unit,
     onCancelDrag: () -> Unit, onRelease: (Float, Float) -> Unit,
 ) {
-    var origin by remember { mutableStateOf(Offset.Zero) }
+    val originRef = remember { object { var value = Offset.Zero } }
     val density = LocalDensity.current
     val miniGesture = rememberMiniPlayerGesture(minimized, miniState, onExpand)
     val swipe = if (minimized) Modifier else Modifier.pendingWatchSwipe(
-        origin = { origin }, travelDistance = { with(density) { travelDistance.toPx() } },
+        origin = { originRef.value }, travelDistance = { with(density) { travelDistance.toPx() } },
         onDrag = onDrag, onCancel = onCancelDrag, onRelease = onRelease,
     )
-    val corner = 12.dp * progress
-    Box(modifier.onGloballyPositioned { origin = it.positionInRoot() }
-        .shadow(6.dp * progress, RoundedCornerShape(corner)).clip(RoundedCornerShape(corner))
+    val cornerDp = (12f * progress).toInt().dp
+    val playerShape = remember(cornerDp) { RoundedCornerShape(cornerDp) }
+    val shadowPx = with(density) { 6.dp.toPx() }
+    Box(modifier.onGloballyPositioned { originRef.value = it.positionInRoot() }
+        .graphicsLayer {
+            shadowElevation = if (progress >= 0.99f) shadowPx else 0f
+            shape = playerShape
+            clip = progress > 0.01f
+        }
         .background(Color.Black).then(swipe), contentAlignment = Alignment.Center) {
         if (pending.thumbnail != null) AsyncImage(pending.thumbnail, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
         if (pending.error == null) CircularProgressIndicator(Modifier.size(if (minimized) 28.dp else 44.dp), color = Color.White, strokeWidth = 3.dp)
@@ -366,7 +372,7 @@ internal data class PendingVideo(val url: String, val title: String = "", val up
                         pendingMiniTap = null
                         miniState.toggleSize()
                     } else pendingMiniTap = miniTapScope.launch {
-                        delay(viewConfiguration.doubleTapTimeoutMillis)
+                        delay(minOf(viewConfiguration.doubleTapTimeoutMillis, 180L))
                         pendingMiniTap = null
                         currentExpand()
                     }

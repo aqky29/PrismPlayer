@@ -1,13 +1,16 @@
 package id.flufclip.player
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,10 +27,51 @@ internal data class DualTabSlotState(
     val item: StreamInfoItem? = null,
     val info: StreamInfo? = null,
     val loading: Boolean = false,
+    val recovering: Boolean = false,
     val error: String? = null,
     val muted: Boolean = false,
+    val volume: Float = 1f,
     val locked: Boolean = false,
 )
+
+internal fun isDualDecoderErrorCode(errorCode: Int, message: String?): Boolean =
+    errorCode in listOf(
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+    ) || message.orEmpty().contains("MediaCodec", ignoreCase = true)
+
+internal fun isDualDecoderError(error: PlaybackException): Boolean =
+    isDualDecoderErrorCode(error.errorCode, error.message)
+
+internal fun nextDualDecoderFallbackHeight(currentHeight: Int): Int? = when {
+    currentHeight > 720 -> 720
+    currentHeight > 480 -> 480
+    currentHeight > 360 -> 360
+    else -> null
+}
+
+internal fun isDualAutoReconnectableErrorCode(
+    errorCode: Int,
+    isBehindLiveWindow: Boolean,
+    isForbidden: Boolean,
+): Boolean =
+    isForbidden ||
+        isBehindLiveWindow ||
+        errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+        errorCode == PlaybackException.ERROR_CODE_TIMEOUT ||
+        errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
+        errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED ||
+        errorCode == PlaybackException.ERROR_CODE_REMOTE_ERROR
+
+internal fun isDualAutoReconnectableError(error: PlaybackException, isForbidden: Boolean): Boolean =
+    isDualAutoReconnectableErrorCode(error.errorCode, error.causedByBehindLiveWindow(), isForbidden)
+
+internal fun isForbiddenPlaybackError(error: Throwable): Boolean =
+    generateSequence<Throwable>(error) { it.cause }.take(8).any {
+        (it as? HttpDataSource.InvalidResponseCodeException)?.responseCode == 403
+    }
 
 /**
  * Pure state container for Dual Tab Mode so slot/focus/audio/swap transitions
@@ -69,13 +113,38 @@ internal class DualTabModel(initialAudioPolicy: String = "focus") {
         val target = if (slotId == 2) 2 else 1
         focusedSlot = target
         if (audioPolicy == "focus") {
-            slot1 = slot1.copy(muted = target != 1)
-            slot2 = slot2.copy(muted = target != 2)
+            slot1 = slot1.copy(
+                muted = target != 1,
+                volume = if (target == 1 && slot1.volume <= 0.005f) 1f else slot1.volume,
+            )
+            slot2 = slot2.copy(
+                muted = target != 2,
+                volume = if (target == 2 && slot2.volume <= 0.005f) 1f else slot2.volume,
+            )
         }
     }
 
     fun toggleMute(slotId: Int) {
-        updateSlot(slotId) { it.copy(muted = !it.muted) }
+        updateSlot(slotId) { slot ->
+            val nextMuted = !slot.muted
+            slot.copy(
+                muted = nextMuted,
+                volume = if (!nextMuted && slot.volume <= 0.005f) 1f else slot.volume,
+            )
+        }
+    }
+
+    fun setVolume(slotId: Int, volume: Float) {
+        val target = if (slotId == 2) 2 else 1
+        val clamped = volume.coerceIn(0f, 1f)
+        if (clamped <= 0.005f) {
+            updateSlot(target) { it.copy(volume = 0f, muted = true) }
+            return
+        }
+        if (audioPolicy == "focus" && focusedSlot != target) {
+            focusSlot(target)
+        }
+        updateSlot(target) { it.copy(volume = clamped, muted = false) }
     }
 
     /**
@@ -108,11 +177,17 @@ internal class DualTabModel(initialAudioPolicy: String = "focus") {
         val normalized = if (policy == "mix") "mix" else "focus"
         audioPolicy = normalized
         if (normalized == "focus") {
-            slot1 = slot1.copy(muted = focusedSlot != 1)
-            slot2 = slot2.copy(muted = focusedSlot != 2)
+            slot1 = slot1.copy(
+                muted = focusedSlot != 1,
+                volume = if (focusedSlot == 1 && slot1.volume <= 0.005f) 1f else slot1.volume,
+            )
+            slot2 = slot2.copy(
+                muted = focusedSlot != 2,
+                volume = if (focusedSlot == 2 && slot2.volume <= 0.005f) 1f else slot2.volume,
+            )
         } else {
-            slot1 = slot1.copy(muted = false)
-            slot2 = slot2.copy(muted = false)
+            slot1 = slot1.copy(muted = false, volume = if (slot1.volume <= 0.005f) 1f else slot1.volume)
+            slot2 = slot2.copy(muted = false, volume = if (slot2.volume <= 0.005f) 1f else slot2.volume)
         }
     }
 
@@ -145,6 +220,8 @@ internal data class DualShortsBackup(
     val slot2WasPlaying: Boolean,
 )
 
+internal data class DualBackEntry(val item: StreamInfoItem, val positionMs: Long)
+
 @Stable
 internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dualAudioPolicy) {
     val model = DualTabModel(initialAudioPolicy)
@@ -153,11 +230,54 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
     var secondaryAllocated by mutableStateOf(PlaybackSessionHost.currentSecondaryPlayer() != null)
         private set
 
+    private class SlotRecoveryState {
+        var recoveryJob: Job? = null
+        var recoveringKey: String? = null
+        var lastLiveRecoveryKey: String? = null
+        var lastLiveRecoveryAt: Long = 0L
+        var lastLiveDashKey: String? = null
+        var lastLiveDashWindowStartAt: Long = 0L
+        var liveDashReprepareCount: Int = 0
+        var liveDashRefreshCount: Int = 0
+        var decoderFallbackHeight: Int? = null
+
+        fun resetCounters() {
+            lastLiveRecoveryKey = null
+            lastLiveRecoveryAt = 0L
+            lastLiveDashKey = null
+            lastLiveDashWindowStartAt = 0L
+            liveDashReprepareCount = 0
+            liveDashRefreshCount = 0
+            decoderFallbackHeight = null
+        }
+    }
+
     private var slot1Job: Job? = null
     private var slot2Job: Job? = null
+    private val recovery1 = SlotRecoveryState()
+    private val recovery2 = SlotRecoveryState()
     private var shortsBackup: DualShortsBackup? = null
     private var pausedSlot1WasPlaying: Boolean = false
     private var pausedSlot2WasPlaying: Boolean = false
+    private val backStack1 = mutableStateListOf<DualBackEntry>()
+    private val backStack2 = mutableStateListOf<DualBackEntry>()
+
+    private fun recoveryOf(slotId: Int): SlotRecoveryState = if (slotId == 2) recovery2 else recovery1
+
+    private fun backStackOf(slotId: Int) = if (slotId == 2) backStack2 else backStack1
+
+    fun canGoBack(slotId: Int): Boolean = backStackOf(slotId).isNotEmpty()
+
+    private fun cancelRecovery(slotId: Int, clearFlag: Boolean = true) {
+        val targetSlot = if (slotId == 2) 2 else 1
+        val recovery = recoveryOf(targetSlot)
+        recovery.recoveryJob?.cancel()
+        recovery.recoveryJob = null
+        recovery.recoveringKey = null
+        if (clearFlag && model.slotOf(targetSlot).recovering) {
+            model.updateSlot(targetSlot) { it.copy(recovering = false) }
+        }
+    }
 
     fun trackStateFor(slotId: Int): PlaybackTrackState = if (slotId == 2) trackState2 else trackState1
 
@@ -172,6 +292,8 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
             audioPolicy = model.audioPolicy,
             slot1Muted = model.slot1.muted,
             slot2Muted = model.slot2.muted,
+            slot1Volume = model.slot1.volume,
+            slot2Volume = model.slot2.volume,
         )
     }
 
@@ -190,29 +312,62 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
         syncAudio(primary, secondary)
     }
 
+    fun setVolume(slotId: Int, volume: Float, primary: ExoPlayer, secondary: ExoPlayer?) {
+        model.setVolume(slotId, volume)
+        syncAudio(primary, secondary)
+    }
+
     fun pauseForOverlay(primary: ExoPlayer, secondary: ExoPlayer?) {
-        pausedSlot1WasPlaying = model.slot1.info != null &&
-            primary.mediaItemCount > 0 &&
-            primary.playWhenReady &&
-            primary.playbackState != Player.STATE_ENDED
+        pausedSlot1WasPlaying = model.slot1.info != null && (
+            model.slot1.recovering ||
+                (primary.mediaItemCount > 0 && primary.playWhenReady && primary.playbackState != Player.STATE_ENDED)
+            )
         pausedSlot2WasPlaying = model.slot2.info != null &&
-            secondary != null &&
-            secondary.mediaItemCount > 0 &&
-            secondary.playWhenReady &&
-            secondary.playbackState != Player.STATE_ENDED
+            secondary != null && (
+            model.slot2.recovering ||
+                (secondary.mediaItemCount > 0 && secondary.playWhenReady && secondary.playbackState != Player.STATE_ENDED)
+            )
         primary.pause()
         secondary?.pause()
     }
 
-    fun resumeUnchangedSlots(primary: ExoPlayer, secondary: ExoPlayer?, excludeSlot: Int? = null) {
+    private fun resumeOrRecoverSlot(
+        slotId: Int,
+        slotPlayer: ExoPlayer,
+        context: Context,
+        scope: CoroutineScope,
+        maxVideoHeight: Int,
+    ) {
+        val slot = model.slotOf(slotId)
+        val info = slot.info ?: return
+        if (slot.error != null || slot.loading) return
+        if (slotPlayer.playerError != null || (slotPlayer.playbackState == Player.STATE_IDLE && slotPlayer.mediaItemCount == 0)) {
+            val resumePos = if (info.isOngoingLive()) 0L else slotPlayer.currentPosition.coerceAtLeast(0L)
+            startSlotRecovery(slotId, info, resumePos, true, context, scope, maxVideoHeight, slotPlayer)
+        } else if (slotPlayer.playbackState == Player.STATE_IDLE) {
+            slotPlayer.prepare()
+            slotPlayer.play()
+        } else {
+            slotPlayer.play()
+        }
+    }
+
+    fun resumeUnchangedSlots(
+        primary: ExoPlayer,
+        secondary: ExoPlayer?,
+        context: Context,
+        scope: CoroutineScope,
+        maxVideoHeight: Int,
+        excludeSlot: Int? = null,
+    ) {
         val resume1 = excludeSlot != 1 && pausedSlot1WasPlaying &&
-            model.slot1.info != null && model.slot1.error == null && primary.mediaItemCount > 0
+            model.slot1.info != null && model.slot1.error == null
         val resume2 = excludeSlot != 2 && pausedSlot2WasPlaying &&
-            model.slot2.info != null && model.slot2.error == null && (secondary?.mediaItemCount ?: 0) > 0
+            model.slot2.info != null && model.slot2.error == null
         pausedSlot1WasPlaying = false
         pausedSlot2WasPlaying = false
-        if (resume1) primary.play()
-        if (resume2) secondary?.play()
+        if (resume1) resumeOrRecoverSlot(1, primary, context, scope, maxVideoHeight)
+        if (resume2 && secondary != null) resumeOrRecoverSlot(2, secondary, context, scope, maxVideoHeight)
         syncAudio(primary, secondary)
     }
 
@@ -223,6 +378,8 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
     }
 
     fun adoptSingleToSlot1(info: StreamInfo, sourceTrackState: PlaybackTrackState) {
+        cancelRecovery(1, clearFlag = false)
+        recovery1.resetCounters()
         val item = StreamInfoItem(
             ServiceList.YouTube.serviceId,
             info.url,
@@ -239,6 +396,7 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
             item = item,
             info = info,
             loading = false,
+            recovering = false,
             error = null,
             muted = model.audioPolicy == "focus" && model.focusedSlot != 1,
         )
@@ -255,11 +413,28 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
         resumeMs: Long = 0L,
         autoPlay: Boolean = true,
         forceRefresh: Boolean = false,
+        pushHistory: Boolean = true,
     ) {
         val targetSlot = if (slotId == 2) 2 else 1
+        if (pushHistory) {
+            val current = model.slotOf(targetSlot)
+            val currentInfo = current.info
+            val currentItem = slotItemOf(current)
+            if (currentInfo != null && currentItem != null && !current.loading && videoKey(currentItem.url) != videoKey(item.url)) {
+                val currentPlayer = if (targetSlot == 2) PlaybackSessionHost.currentSecondaryPlayer() else primary
+                val pos = currentPlayer?.currentPosition ?: 0L
+                val duration = currentPlayer?.duration ?: 0L
+                val resumePos = if (currentInfo.isOngoingLive() || (duration > 0 && pos >= duration - 5000)) 0L else pos
+                val stack = backStackOf(targetSlot)
+                stack.add(DualBackEntry(currentItem, resumePos.coerceAtLeast(0L)))
+                if (stack.size > 20) stack.removeAt(0)
+            }
+        }
         if (targetSlot == 1) slot1Job?.cancel() else slot2Job?.cancel()
+        cancelRecovery(targetSlot, clearFlag = false)
+        recoveryOf(targetSlot).resetCounters()
         model.updateSlot(targetSlot) {
-            it.copy(item = item, loading = true, error = null, locked = false)
+            it.copy(item = item, loading = true, recovering = false, error = null, locked = false)
         }
         val job = scope.launch {
             try {
@@ -283,6 +458,7 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
                 targetTracks.qualityMode = "auto"
                 targetTracks.manualAudioOverride = false
                 targetTracks.attemptedAudioFallback = null
+                targetTracks.liveDashFallbackVideoKey = null
 
                 targetPlayer.pauseAtEndOfMediaItems = false
                 targetPlayer.trackSelectionParameters = targetPlayer.trackSelectionParameters
@@ -298,7 +474,7 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
                 targetTracks.selectedAudio = audio
 
                 model.updateSlot(targetSlot) {
-                    it.copy(item = item, info = resolved, loading = false, error = null)
+                    it.copy(item = item, info = resolved, loading = false, recovering = false, error = null)
                 }
                 syncAudio(primary, PlaybackSessionHost.currentSecondaryPlayer())
             } catch (e: CancellationException) {
@@ -306,33 +482,234 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
             } catch (e: Exception) {
                 VideoRepository.evict(item.url)
                 model.updateSlot(targetSlot) {
-                    it.copy(loading = false, error = e.message ?: "Failed to load video")
+                    it.copy(loading = false, recovering = false, error = e.message ?: "Failed to load video")
                 }
             }
         }
         if (targetSlot == 1) slot1Job = job else slot2Job = job
     }
 
-    fun handlePlayerError(
+    fun previousInSlot(
         slotId: Int,
-        error: PlaybackException,
         context: Context,
+        scope: CoroutineScope,
+        maxVideoHeight: Int,
+        primary: ExoPlayer,
+        secondaryProvider: () -> ExoPlayer,
+    ): Boolean {
+        val targetSlot = if (slotId == 2) 2 else 1
+        val stack = backStackOf(targetSlot)
+        val entry = stack.removeLastOrNull() ?: return false
+        loadIntoSlot(
+            slotId = targetSlot,
+            item = entry.item,
+            context = context,
+            scope = scope,
+            maxVideoHeight = maxVideoHeight,
+            primary = primary,
+            secondaryProvider = secondaryProvider,
+            resumeMs = entry.positionMs,
+            pushHistory = false,
+        )
+        return true
+    }
+
+    fun startSlotRecovery(
+        slotId: Int,
+        info: StreamInfo,
+        positionMs: Long,
+        playWhenReady: Boolean,
+        context: Context,
+        scope: CoroutineScope,
         maxVideoHeight: Int,
         player: ExoPlayer,
     ) {
         val targetSlot = if (slotId == 2) 2 else 1
-        val info = model.slotOf(targetSlot).info
-        if (info != null && (player.isCurrentMediaItemLive || info.isOngoingLive()) && error.causedByBehindLiveWindow()) {
-            val wasPlaying = player.playWhenReady
-            player.seekToDefaultPosition()
-            player.prepare()
-            if (wasPlaying) player.play()
+        val key = videoKey(info.url)
+        val recovery = recoveryOf(targetSlot)
+        if (recovery.recoveryJob?.isActive == true && recovery.recoveringKey == key) return
+        recovery.recoveryJob?.cancel()
+        recovery.recoveringKey = key
+        player.playWhenReady = playWhenReady
+        model.updateSlot(targetSlot) { it.copy(loading = false, recovering = true, error = null) }
+
+        val targetTracks = trackStateFor(targetSlot)
+        recovery.recoveryJob = scope.launch {
+            var consecutiveLiveDashFailures = 0
+            try {
+                val recovered = retryPlaybackRecovery(
+                    stillCurrent = {
+                        val current = model.slotOf(targetSlot)
+                        current.info?.let { videoKey(it.url) } == key && !current.loading
+                    },
+                ) {
+                    try {
+                        VideoRepository.evict(info.url)
+                        val fresh = withTimeoutOrNull(30_000L) {
+                            VideoRepository.resolve(info.url, context)
+                        } ?: return@retryPlaybackRecovery false
+                        val current = model.slotOf(targetSlot)
+                        if (current.info?.let { videoKey(it.url) } != key || current.loading) {
+                            return@retryPlaybackRecovery false
+                        }
+                        if (fresh.isOngoingLive() &&
+                            consecutiveLiveDashFailures >= 2 &&
+                            !fresh.hlsUrl.isNullOrBlank() &&
+                            targetTracks.liveDashFallbackVideoKey != key
+                        ) {
+                            targetTracks.liveDashFallbackVideoKey = key
+                        }
+                        val height = recovery.decoderFallbackHeight ?: effectiveHeightFor(targetSlot, maxVideoHeight)
+                        val targetPos = if (fresh.isOngoingLive()) 0L else positionMs.coerceAtLeast(0L)
+                        val (pickedStream, pickedAudio) = pickStreams(fresh, height)
+                        val targetStream = if (targetTracks.forceDirectPlayback && targetTracks.quality != null) {
+                            val wantedH = targetTracks.quality?.height?.takeIf { it > 0 } ?: height
+                            val options = qualityOptions(fresh)
+                            options.firstOrNull { (it.height.takeIf { h -> h > 0 } ?: 0) <= wantedH } ?: options.lastOrNull() ?: pickedStream
+                        } else {
+                            pickedStream
+                        }
+                        targetTracks.playQuality(
+                            player = player,
+                            context = context,
+                            maxVideoHeight = height,
+                            info = fresh,
+                            stream = targetStream,
+                            audio = pickedAudio,
+                            position = targetPos,
+                            play = player.playWhenReady,
+                            forceDirect = targetTracks.forceDirectPlayback && targetStream != null,
+                        )
+                        targetTracks.selectedAudio = pickedAudio
+                        model.updateSlot(targetSlot) {
+                            it.copy(info = fresh, error = null)
+                        }
+                        val ready = withTimeoutOrNull(20_000L) { awaitPlaybackReady(player, key) } == true
+                        if (!ready && fresh.isOngoingLive() && targetTracks.activeManifest == PlaybackManifest.DASH) {
+                            consecutiveLiveDashFailures++
+                        }
+                        ready
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w("FlufPlayback", "dual slot $targetSlot recovery retry cause=${e.javaClass.simpleName}")
+                        false
+                    }
+                }
+                if (recovered) {
+                    PlaybackSessionHost.currentOnlinePlayer()?.let { primary ->
+                        syncAudio(primary, PlaybackSessionHost.currentSecondaryPlayer())
+                    }
+                }
+            } finally {
+                if (recovery.recoveringKey == key) {
+                    recovery.recoveringKey = null
+                    model.updateSlot(targetSlot) { it.copy(recovering = false) }
+                }
+            }
+        }
+    }
+
+    fun handlePlayerError(
+        slotId: Int,
+        error: PlaybackException,
+        context: Context,
+        scope: CoroutineScope,
+        maxVideoHeight: Int,
+        player: ExoPlayer,
+    ) {
+        val targetSlot = if (slotId == 2) 2 else 1
+        val slot = model.slotOf(targetSlot)
+        val info = slot.info ?: run {
+            if (!slot.loading && slot.item != null) {
+                model.updateSlot(targetSlot) {
+                    it.copy(loading = false, recovering = false, error = error.message ?: "Playback failed")
+                }
+            }
             return
         }
+        val key = videoKey(info.url)
+        val recovery = recoveryOf(targetSlot)
+        val targetTracks = trackStateFor(targetSlot)
+        if (recovery.recoveryJob?.isActive == true && recovery.recoveringKey == key) return
+
+        val forbidden = isForbiddenPlaybackError(error)
+
+        if ((player.isCurrentMediaItemLive || info.isOngoingLive()) && error.causedByBehindLiveWindow()) {
+            val now = SystemClock.elapsedRealtime()
+            if (recovery.lastLiveRecoveryKey != key || now - recovery.lastLiveRecoveryAt > 30_000L) {
+                recovery.lastLiveRecoveryKey = key
+                recovery.lastLiveRecoveryAt = now
+                val wasPlaying = player.playWhenReady
+                player.seekToDefaultPosition()
+                player.prepare()
+                if (wasPlaying) player.play()
+                return
+            }
+        }
+
+        if (info.isOngoingLive() && targetTracks.activeManifest == PlaybackManifest.DASH) {
+            val now = SystemClock.elapsedRealtime()
+            if (recovery.lastLiveDashKey != key || now - recovery.lastLiveDashWindowStartAt > 120_000L) {
+                recovery.lastLiveDashKey = key
+                recovery.lastLiveDashWindowStartAt = now
+                recovery.liveDashReprepareCount = 0
+                recovery.liveDashRefreshCount = 0
+            }
+            when (
+                decideLiveDashRecoveryAction(
+                    isForbidden = forbidden,
+                    isRecoverableError = isLiveDashRecoverableError(error),
+                    canRefreshSource = true,
+                    hasHlsFallback = !info.hlsUrl.isNullOrBlank(),
+                    reprepareAttemptsInWindow = recovery.liveDashReprepareCount,
+                    refreshAttemptsInWindow = recovery.liveDashRefreshCount,
+                )
+            ) {
+                LiveDashErrorAction.REPREPARE_LIVE_EDGE -> {
+                    recovery.liveDashReprepareCount++
+                    android.util.Log.w("FlufPlayback", "dual slot $targetSlot live DASH transient error (${error.errorCodeName}); re-preparing at live edge")
+                    val wasPlaying = player.playWhenReady
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    if (wasPlaying) player.play()
+                    return
+                }
+                LiveDashErrorAction.REFRESH_SOURCE -> {
+                    recovery.liveDashRefreshCount++
+                    android.util.Log.w("FlufPlayback", "dual slot $targetSlot live DASH error (${error.errorCodeName}); refreshing DASH URLs")
+                    startSlotRecovery(targetSlot, info, 0L, player.playWhenReady, context, scope, maxVideoHeight, player)
+                    return
+                }
+                LiveDashErrorAction.FALLBACK_TO_HLS -> {
+                    if (targetTracks.liveDashFallbackVideoKey != key) {
+                        targetTracks.liveDashFallbackVideoKey = key
+                        val height = recovery.decoderFallbackHeight ?: effectiveHeightFor(targetSlot, maxVideoHeight)
+                        android.util.Log.w("FlufPlayback", "dual slot $targetSlot live DASH error (${error.errorCodeName}); falling back to HLS")
+                        val switched = runCatching {
+                            targetTracks.playQuality(player, context, height, info, null, targetTracks.selectedAudio, 0L, player.playWhenReady)
+                            model.updateSlot(targetSlot) { it.copy(error = null, recovering = false) }
+                            true
+                        }.getOrDefault(false)
+                        if (switched) return
+                    }
+                }
+                null -> Unit
+            }
+        }
+
         if (handlePlayerErrorForFallback(targetSlot, error, context, maxVideoHeight, player)) return
-        info?.let { VideoRepository.evict(it.url) }
+
+        if (isDualAutoReconnectableError(error, forbidden)) {
+            val resumePos = if (info.isOngoingLive()) 0L else player.currentPosition.coerceAtLeast(0L)
+            android.util.Log.w("FlufPlayback", "dual slot $targetSlot auto-reconnecting after ${error.errorCodeName} (forbidden=$forbidden)")
+            startSlotRecovery(targetSlot, info, resumePos, player.playWhenReady, context, scope, maxVideoHeight, player)
+            return
+        }
+
+        VideoRepository.evict(info.url)
         model.updateSlot(targetSlot) {
-            it.copy(loading = false, error = error.message ?: "Playback failed")
+            it.copy(loading = false, recovering = false, error = error.message ?: "Playback failed")
         }
     }
 
@@ -343,29 +720,26 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
         maxVideoHeight: Int,
         player: ExoPlayer,
     ): Boolean {
-        if (slotId != 2) return false
-        val info = model.slot2.info ?: return false
-        val msg = error.message.orEmpty()
-        val isDecoderIssue = error.errorCode in listOf(
-            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        ) || msg.contains("MediaCodec", ignoreCase = true)
-        if (!isDecoderIssue) return false
+        val targetSlot = if (slotId == 2) 2 else 1
+        val info = model.slotOf(targetSlot).info ?: return false
+        if (!isDualDecoderError(error)) return false
 
-        val currentHeight = trackState2.quality?.height ?: player.videoFormat?.height ?: effectiveHeightFor(2, maxVideoHeight)
-        val fallbackHeight = when {
-            currentHeight > 480 -> 480
-            currentHeight > 360 -> 360
-            else -> return false
-        }
+        val targetTracks = trackStateFor(targetSlot)
+        val recovery = recoveryOf(targetSlot)
+        val measuredHeight = targetTracks.quality?.height?.takeIf { it > 0 }
+            ?: player.videoFormat?.height?.takeIf { it > 0 }
+            ?: effectiveHeightFor(targetSlot, maxVideoHeight)
+        val currentHeight = minOf(recovery.decoderFallbackHeight ?: Int.MAX_VALUE, measuredHeight)
+        val fallbackHeight = nextDualDecoderFallbackHeight(currentHeight) ?: return false
+
         return runCatching {
+            recovery.decoderFallbackHeight = fallbackHeight
+            targetTracks.qualityMode = "auto"
             val (stream, audio) = pickStreams(info, fallbackHeight)
-            val pos = player.currentPosition.coerceAtLeast(0L)
-            trackState2.playQuality(player, context, fallbackHeight, info, stream, audio, pos, player.playWhenReady)
-            trackState2.selectedAudio = audio
-            model.updateSlot(2) { it.copy(error = null) }
+            val pos = if (info.isOngoingLive()) 0L else player.currentPosition.coerceAtLeast(0L)
+            targetTracks.playQuality(player, context, fallbackHeight, info, stream, audio, pos, player.playWhenReady)
+            targetTracks.selectedAudio = audio
+            model.updateSlot(targetSlot) { it.copy(error = null, recovering = false) }
             true
         }.getOrDefault(false)
     }
@@ -398,15 +772,17 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
     fun saveSlot1BeforeShorts(primary: ExoPlayer) {
         val secondary = PlaybackSessionHost.currentSecondaryPlayer()
         val currentItem = slotItemOf(model.slot1)
-        val slot1Playing = model.slot1.info != null &&
-            primary.mediaItemCount > 0 &&
-            primary.playWhenReady &&
-            primary.playbackState != Player.STATE_ENDED
+        val slot1Playing = model.slot1.info != null && (
+            model.slot1.recovering ||
+                (primary.mediaItemCount > 0 && primary.playWhenReady && primary.playbackState != Player.STATE_ENDED)
+            )
         val slot2Playing = model.slot2.info != null &&
-            secondary != null &&
-            secondary.mediaItemCount > 0 &&
-            secondary.playWhenReady &&
-            secondary.playbackState != Player.STATE_ENDED
+            secondary != null && (
+            model.slot2.recovering ||
+                (secondary.mediaItemCount > 0 && secondary.playWhenReady && secondary.playbackState != Player.STATE_ENDED)
+            )
+        cancelRecovery(1)
+        cancelRecovery(2)
         if (currentItem != null || model.slot2.info != null || model.slot2.item != null) {
             shortsBackup = DualShortsBackup(
                 item = currentItem,
@@ -454,10 +830,11 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
                 secondaryProvider = { PlaybackSessionHost.obtainSecondaryPlayer(context) },
                 resumeMs = backup.positionMs,
                 autoPlay = backup.slot1WasPlaying,
+                pushHistory = false,
             )
         }
-        if (backup.slot2WasPlaying && model.slot2.info != null && model.slot2.error == null && (secondary?.mediaItemCount ?: 0) > 0) {
-            secondary?.play()
+        if (backup.slot2WasPlaying && secondary != null) {
+            resumeOrRecoverSlot(2, secondary, context, scope, maxVideoHeight)
         }
         syncAudio(primary, secondary)
     }
@@ -465,7 +842,13 @@ internal class DualTabController(initialAudioPolicy: String = PlayerSettings.dua
     fun releaseAll(primary: ExoPlayer, stopPrimary: Boolean) {
         slot1Job?.cancel()
         slot2Job?.cancel()
+        cancelRecovery(1, clearFlag = false)
+        cancelRecovery(2, clearFlag = false)
+        recovery1.resetCounters()
+        recovery2.resetCounters()
         shortsBackup = null
+        backStack1.clear()
+        backStack2.clear()
         pausedSlot1WasPlaying = false
         pausedSlot2WasPlaying = false
         if (stopPrimary) {
@@ -491,4 +874,6 @@ internal fun PlaybackTrackState.copyFrom(other: PlaybackTrackState) {
     lastSubtitle = other.lastSubtitle
     attachedSubtitle = other.attachedSubtitle
     attachedSubtitleVideo = other.attachedSubtitleVideo
+    activeManifest = other.activeManifest
+    liveDashFallbackVideoKey = other.liveDashFallbackVideoKey
 }

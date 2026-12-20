@@ -3,13 +3,22 @@ package id.flufclip.player
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.MediaCodecInfo as PlatformMediaCodecInfo
+import android.media.MediaCodecList
+import android.os.Build
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.stream.VideoStream
+import java.util.Locale
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -18,6 +27,68 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+
+internal object VideoCodecCapabilities {
+    private val hardwareVideoMimeTypes: Set<String> by lazy {
+        runCatching {
+            val supported = HashSet<String>()
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            for (info in list.codecInfos) {
+                if (info.isEncoder || !isHardwareCodec(info)) continue
+                for (type in info.supportedTypes) {
+                    if (type.startsWith("video/", ignoreCase = true)) {
+                        supported.add(type.lowercase(Locale.US))
+                    }
+                }
+            }
+            supported
+        }.getOrDefault(emptySet())
+    }
+
+    private fun isHardwareCodec(info: PlatformMediaCodecInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return info.isHardwareAccelerated
+        }
+        val name = info.name.lowercase(Locale.US)
+        return !name.startsWith("omx.google.") &&
+            !name.startsWith("c2.android.") &&
+            !name.contains(".sw.")
+    }
+
+    fun hasHardwareDecoder(mimeType: String): Boolean {
+        val hw = hardwareVideoMimeTypes
+        if (hw.isEmpty()) return true
+        return mimeType.lowercase(Locale.US) in hw
+    }
+
+    fun videoMimeTypeOf(stream: VideoStream): String {
+        val rawCodec = stream.codec?.takeIf { it.isNotBlank() }
+            ?: stream.itagItem?.codec?.takeIf { it.isNotBlank() }
+        val mediaFormat = stream.format ?: stream.itagItem?.mediaFormat
+        val isWebm = mediaFormat == MediaFormat.WEBM ||
+            rawCodec?.startsWith("vp", ignoreCase = true) == true
+        return when {
+            rawCodec == null -> if (isWebm) MimeTypes.VIDEO_VP9 else MimeTypes.VIDEO_H264
+            rawCodec.startsWith("av01", ignoreCase = true) -> MimeTypes.VIDEO_AV1
+            rawCodec.startsWith("vp9", ignoreCase = true) || rawCodec.startsWith("vp09", ignoreCase = true) -> MimeTypes.VIDEO_VP9
+            rawCodec.startsWith("vp8", ignoreCase = true) || rawCodec.startsWith("vp08", ignoreCase = true) -> MimeTypes.VIDEO_VP8
+            rawCodec.startsWith("avc", ignoreCase = true) -> MimeTypes.VIDEO_H264
+            rawCodec.startsWith("hev", ignoreCase = true) || rawCodec.startsWith("hvc", ignoreCase = true) -> MimeTypes.VIDEO_H265
+            else -> MimeTypes.getVideoMediaMimeType(rawCodec) ?: if (isWebm) MimeTypes.VIDEO_VP9 else MimeTypes.VIDEO_H264
+        }
+    }
+
+    fun isHardwarePreferred(stream: VideoStream): Boolean =
+        hasHardwareDecoder(videoMimeTypeOf(stream))
+
+    fun codecRank(stream: VideoStream): Int = when (videoMimeTypeOf(stream)) {
+        MimeTypes.VIDEO_H264 -> 0
+        MimeTypes.VIDEO_VP9 -> 1
+        MimeTypes.VIDEO_H265 -> 2
+        MimeTypes.VIDEO_AV1 -> 3
+        else -> 4
+    }
+}
 
 internal object PlaybackSessionHost {
     internal data class Target(
@@ -38,10 +109,44 @@ internal object PlaybackSessionHost {
     internal var keepForegroundDuringTransition: Boolean = false
     private var serviceInstance: PlaybackService? = null
 
+    /**
+     * Video tidak boleh jatuh diam-diam ke decoder software (CPU) bila VPU punya decoder untuk MIME itu:
+     * track di luar batas VPU jadi tidak didukung, dan gagal init VPU (mis. dual mode) muncul sebagai error.
+     * AV1 tanpa decoder hardware dibuang bila VP9/H.264 hardware tersedia.
+     */
+    private val onlineMediaCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+        val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+        when {
+            !MimeTypes.isVideo(mimeType) -> decoders
+            decoders.any { it.hardwareAccelerated } -> decoders.filter { it.hardwareAccelerated }
+            mimeType.equals(MimeTypes.VIDEO_AV1, ignoreCase = true) &&
+                (VideoCodecCapabilities.hasHardwareDecoder(MimeTypes.VIDEO_VP9) ||
+                    VideoCodecCapabilities.hasHardwareDecoder(MimeTypes.VIDEO_H264)) -> emptyList()
+            else -> decoders
+        }
+    }
+
+    private fun createRenderersFactory(appContext: Context): DefaultRenderersFactory =
+        DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(onlineMediaCodecSelector)
+
+    private fun createTrackSelector(appContext: Context): DefaultTrackSelector =
+        DefaultTrackSelector(appContext).apply {
+            setParameters(
+                buildUponParameters()
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setAllowVideoNonSeamlessAdaptiveness(true)
+                    .clearViewportSizeConstraints()
+            )
+        }
+
     fun obtainOnlinePlayer(context: Context): ExoPlayer {
         onlinePlayer?.let { return it }
         val appContext = context.applicationContext
-        return ExoPlayer.Builder(appContext)
+        val renderers = createRenderersFactory(appContext)
+        return ExoPlayer.Builder(appContext, renderers)
+            .setTrackSelector(createTrackSelector(appContext))
             .setLoadControl(playbackLoadControl())
             .setLivePlaybackSpeedControl(playbackLiveSpeedControl())
             .setHandleAudioBecomingNoisy(true)
@@ -54,9 +159,10 @@ internal object PlaybackSessionHost {
     fun obtainSecondaryPlayer(context: Context): ExoPlayer {
         secondaryPlayer?.let { return it }
         val appContext = context.applicationContext
-        val renderers = DefaultRenderersFactory(appContext).setEnableDecoderFallback(true)
+        val renderers = createRenderersFactory(appContext)
         return ExoPlayer.Builder(appContext, renderers)
-            .setLoadControl(secondaryLoadControl())
+            .setTrackSelector(createTrackSelector(appContext))
+            .setLoadControl(playbackLoadControl())
             .setLivePlaybackSpeedControl(playbackLiveSpeedControl())
             .setHandleAudioBecomingNoisy(false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -88,6 +194,8 @@ internal object PlaybackSessionHost {
         audioPolicy: String,
         slot1Muted: Boolean,
         slot2Muted: Boolean,
+        slot1Volume: Float = 1f,
+        slot2Volume: Float = 1f,
     ) {
         val focusPrimary = focusedSlot != 2 || secondary == null
         // Release audio focus on the non-focused player first so switching focus never triggers AUDIOFOCUS_LOSS on it.
@@ -98,16 +206,18 @@ internal object PlaybackSessionHost {
             primary.setAudioAttributes(AudioAttributes.DEFAULT, false)
             secondary?.setAudioAttributes(AudioAttributes.DEFAULT, true)
         }
+        val v1 = slot1Volume.coerceIn(0f, 1f)
+        val v2 = slot2Volume.coerceIn(0f, 1f)
         val pVol = when {
             slot1Muted -> 0f
-            audioPolicy == "mix" -> 1f
-            focusPrimary -> 1f
+            audioPolicy == "mix" -> v1
+            focusPrimary -> v1
             else -> 0f
         }
         val sVol = when {
             slot2Muted -> 0f
-            audioPolicy == "mix" -> 1f
-            !focusPrimary -> 1f
+            audioPolicy == "mix" -> v2
+            !focusPrimary -> v2
             else -> 0f
         }
         primary.volume = pVol

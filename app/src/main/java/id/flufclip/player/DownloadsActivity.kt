@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.*
@@ -43,6 +44,7 @@ class DownloadsActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableFlufEdgeToEdge()
         YouTubeAuth.init(applicationContext)
         PlayerSettings.load(applicationContext)
         val incoming = intent.getStringExtra("saved_uri")
@@ -224,7 +226,11 @@ private fun DownloadsScreen(activity: DownloadsActivity, requestedUri: String?, 
     }
     DisposableEffect(Unit) { onDispose { WindowInsetsControllerCompat(activity.window, activity.window.decorView).show(WindowInsetsCompat.Type.systemBars()) } }
     BackHandler(selectedUri != null) { if (fullscreen) fullscreen = false else if (!minimized) minimized = true else selectedUri = null }
-    val root = if (fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().systemBarsPadding()
+    val root = when {
+        fullscreen -> Modifier.fillMaxSize()
+        selected != null && !minimized -> Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+        else -> Modifier.fillMaxSize()
+    }
     Box(root) {
         if (selected == null || minimized) DownloadsHome(downloads, state, playbackRevision, onBack = { activity.finish() }, onPlay = { selectedUri = it.uri; minimized = false })
         else DownloadedWatch(
@@ -233,7 +239,10 @@ private fun DownloadsScreen(activity: DownloadsActivity, requestedUri: String?, 
             onFullscreen = { fullscreen = !fullscreen }, onAutoplay = { autoplay = !autoplay },
             onPick = { activity.savePosition(); selectedUri = it.uri; minimized = false }, onList = { minimized = true },
             onRetry = { if (isLocalDownloadUri(selected.uri)) { error = null; player.prepare(); player.play() } })
-        if (selected != null && minimized) OfflineFloatingMini(selected, player,
-            onExpand = { minimized = false }, onClose = { selectedUri = null })
+        if (selected != null && minimized) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+                OfflineFloatingMini(selected, player, onExpand = { minimized = false }, onClose = { selectedUri = null }, bottomBar = 57.dp)
+            }
+        }
     }
 }

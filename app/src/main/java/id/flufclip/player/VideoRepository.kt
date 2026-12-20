@@ -64,9 +64,80 @@ object VideoRepository {
     private val resolveJobs = ConcurrentHashMap<String, CompletableDeferred<StreamInfo>>()
     private val embeddedAudio = java.util.Collections.synchronizedMap(java.util.WeakHashMap<StreamInfo, List<EmbeddedAudioTrack>>())
     private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal data class UpcomingStreamInfo(
+        val scheduledStartMs: Long,
+        val mainText: String?,
+        val subtitleText: String?,
+        val reason: String?,
+        val pollDelayMs: Long,
+        val thumbnailUrl: String?,
+    )
+
     private data class LiveInfo(val liveNow: Boolean, val wasLive: Boolean)
     private val liveInfoCache = object : LinkedHashMap<String, LiveInfo>(8, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LiveInfo>): Boolean = size > 32
+    }
+    private val upcomingCache = object : LinkedHashMap<String, UpcomingStreamInfo>(8, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, UpcomingStreamInfo>): Boolean = size > 16
+    }
+    private data class CachedChannelEntry(
+        val result: ChannelLoadResult,
+        val sessionRevision: Int,
+        val at: Long
+    )
+    private val channelCache = object : LinkedHashMap<String, CachedChannelEntry>(12, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedChannelEntry>): Boolean = size > 10
+    }
+    private const val CHANNEL_CACHE_TTL_MS = 5 * 60_000L
+
+    private fun channelCacheKey(url: String): String = url.trim().trimEnd('/')
+
+    private fun extractChannelIdFromUrl(url: String): String? {
+        val match = Regex("/channel/(UC[\\w-]{10,})").find(url) ?: return null
+        return match.groupValues.getOrNull(1)?.takeIf { it.startsWith("UC") }
+    }
+
+    fun cachedChannel(url: String): ChannelLoadResult? {
+        val key = channelCacheKey(url)
+        if (key.isBlank()) return null
+        val now = System.currentTimeMillis()
+        val rev = YouTubeAuth.sessionRevision
+        return synchronized(channelCache) {
+            val entry = channelCache[key] ?: return@synchronized null
+            if (entry.sessionRevision != rev || now - entry.at > CHANNEL_CACHE_TTL_MS) {
+                channelCache.remove(key)
+                null
+            } else {
+                entry.result
+            }
+        }
+    }
+
+    private fun rememberChannelCache(requestUrl: String, result: ChannelLoadResult) {
+        val now = System.currentTimeMillis()
+        val entry = CachedChannelEntry(result, YouTubeAuth.sessionRevision, now)
+        val reqKey = channelCacheKey(requestUrl)
+        val canonicalKey = channelCacheKey(result.page.info.url.orEmpty())
+        synchronized(channelCache) {
+            if (reqKey.isNotBlank()) channelCache[reqKey] = entry
+            if (canonicalKey.isNotBlank() && canonicalKey != reqKey) channelCache[canonicalKey] = entry
+        }
+    }
+
+    internal fun upcomingInfo(url: String): UpcomingStreamInfo? = synchronized(upcomingCache) {
+        upcomingCache[videoKey(url)]
+    }
+
+    internal fun rememberUpcoming(url: String, info: UpcomingStreamInfo) {
+        val key = videoKey(url)
+        if (key.isBlank()) return
+        synchronized(upcomingCache) { upcomingCache[key] = info }
+    }
+
+    internal fun clearUpcoming(url: String) {
+        val key = videoKey(url)
+        if (key.isBlank()) return
+        synchronized(upcomingCache) { upcomingCache.remove(key) }
     }
     private const val COMMENT_EMOJI_MAX = 2000
     private val commentEmojiCache = object : LinkedHashMap<String, Map<String, String>>(64, .75f, true) {
@@ -77,6 +148,7 @@ object VideoRepository {
     }
     /** Retry publik tanpa cookie saat NewPipe gagal mendapatkan visitorData pada sesi login. */
     private val authDisabled = ThreadLocal.withInitial { false }
+    private val capturedSearchBody = ThreadLocal<String?>()
     private const val RESOLVE_TTL_MS = 10 * 60 * 1000L
     private const val RESOLVE_MAX = 10
     init {
@@ -110,6 +182,9 @@ object VideoRepository {
                     if (body != null && reqUrl.contains("/youtubei/v1/next") &&
                         (body.contains("\"commentEntityPayload\"") || body.contains("\"commentRenderer\""))
                     ) rememberCommentEmojis(body)
+                    if (body != null && reqUrl.contains("/youtubei/v1/search") && capturedSearchBody.get() == "") {
+                        capturedSearchBody.set(body)
+                    }
                     return Response(response.code, response.message, response.headers.toMultimap(), body, response.request.url.toString())
                 }
             }
@@ -210,14 +285,47 @@ object VideoRepository {
     suspend fun searchPage(query: String, filter: String = "all"): SearchPage = withContext(Dispatchers.IO) {
         val service = NewPipe.getService("YouTube")
         val extractor = if (filter == "all") service.getSearchExtractor(query) else service.getSearchExtractor(query, listOf(filter), "")
-        extractor.fetchPage()
-        val info = SearchInfo.getInfo(extractor)
-        if (info.relatedItems.isEmpty() && info.errors.isNotEmpty()) error("Failed to read results: ${info.errors.first().message}")
+        if (filter == "all") capturedSearchBody.set("")
+        val info: SearchInfo
+        val rawSearchJson: String?
+        try {
+            extractor.fetchPage()
+            info = SearchInfo.getInfo(extractor)
+            rawSearchJson = if (filter == "all") capturedSearchBody.get()?.takeIf { it.isNotBlank() } else null
+        } finally {
+            capturedSearchBody.remove()
+        }
+        val shelfLatest = rawSearchJson?.let { HomeFeed.parseSearchLatestShelf(it) }.orEmpty()
+        val mergedItems = if (shelfLatest.isEmpty()) {
+            info.relatedItems
+        } else {
+            val shelfKeys = shelfLatest.mapTo(HashSet()) { videoKey(it.url) }
+            val channelIndex = info.relatedItems.indexOfFirst { it is org.schabi.newpipe.extractor.channel.ChannelInfoItem }
+            val out = ArrayList<InfoItem>(info.relatedItems.size + shelfLatest.size)
+            if (channelIndex >= 0) {
+                for (i in 0..channelIndex) {
+                    val item = info.relatedItems[i]
+                    if (item !is StreamInfoItem || videoKey(item.url) !in shelfKeys) out.add(item)
+                }
+                out.addAll(shelfLatest)
+                for (i in (channelIndex + 1) until info.relatedItems.size) {
+                    val item = info.relatedItems[i]
+                    if (item !is StreamInfoItem || videoKey(item.url) !in shelfKeys) out.add(item)
+                }
+            } else {
+                out.addAll(shelfLatest)
+                for (item in info.relatedItems) {
+                    if (item !is StreamInfoItem || videoKey(item.url) !in shelfKeys) out.add(item)
+                }
+            }
+            out
+        }
+        if (mergedItems.isEmpty() && info.errors.isNotEmpty()) error("Failed to read results: ${info.errors.first().message}")
         val correctedSuggestion = info.searchSuggestion?.takeIf {
             it.isNotBlank() && !it.equals(query.trim(), ignoreCase = true)
         }
         SearchPage(
-            items = info.relatedItems,
+            items = mergedItems,
             extractor = extractor,
             next = info.nextPage,
             searchSuggestion = correctedSuggestion,
@@ -257,6 +365,15 @@ object VideoRepository {
     private val liveRequests = Semaphore(3)
     private const val LIVE_TTL_MS = 5 * 60 * 1000L
     private const val LIVE_TIMEOUT_MS = 12_000L
+
+    // Channel yang diketahui sedang live (kunci: ID channel atau URL) -> URL siarannya; dibaca ring LIVE di avatar.
+    private val liveChannels = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private fun liveChannelKey(channelUrl: String?): String? =
+        channelUrl?.takeIf { it.isNotBlank() }?.let { HomeFeed.channelIdOf(it) ?: it.trim() }
+    fun liveUrlOfChannel(channelUrl: String?): String? = liveChannelKey(channelUrl)?.let { liveChannels[it] }
+    fun rememberLiveChannels(items: List<StreamInfoItem>) {
+        items.filter { it.isOngoingLive() }.forEach { item -> liveChannelKey(item.uploaderUrl)?.let { liveChannels[it] = item.url } }
+    }
     /**
      * Siaran yang sedang berlangsung milik channel-channel ini, berurutan menurut urutan [channelUrls]. Tiap channel dicek
      * lewat tab Live-nya (dua permintaan, paling banyak tiga channel sekaligus); channel yang gagal atau lambat dilewati
@@ -281,6 +398,11 @@ object VideoRepository {
             catch (_: Exception) { return emptyList() }
         }
         liveCache[url] = LiveCheck(System.currentTimeMillis(), items)
+        val key = liveChannelKey(url)
+        if (key != null) {
+            if (items.isEmpty()) liveChannels.remove(key) else liveChannels[key] = items.first().url
+        }
+        rememberLiveChannels(items)
         return items
     }
     suspend fun channelAvatar(url: String): String? = withContext(Dispatchers.IO) {
@@ -306,6 +428,127 @@ object VideoRepository {
         return if (clean.startsWith("UC") && clean.length > 2) {
             "https://www.youtube.com/playlist?list=UUMO" + clean.removePrefix("UC")
         } else null
+    }
+
+    /**
+     * Jalur cepat pembukaan channel: hanya memuat data inti (info channel + bundle Home/header,
+     * dan tab Videos hanya jika Home shelves kosong) tanpa menunggu cek Live, playlist UUMO, atau
+     * tab Membership penuh. Data sekunder dimuat progresif lewat [enrichChannel].
+     */
+    suspend fun channelFast(url: String): ChannelLoadResult = withContext(Dispatchers.IO) {
+        cachedChannel(url)?.let { return@withContext it }
+        val service = NewPipe.getService("YouTube")
+        val knownId = extractChannelIdFromUrl(url)
+        coroutineScope {
+            val preBundleDeferred = if (knownId != null) {
+                async { runCatching { HomeFeed.fetchChannelBundle(knownId, includeMembershipTab = false) }.getOrNull() }
+            } else null
+            val info = ChannelInfo.getInfo(service, url)
+            val bundle = if (preBundleDeferred != null && info.id == knownId) {
+                preBundleDeferred.await()
+            } else {
+                runCatching { HomeFeed.fetchChannelBundle(info.id, includeMembershipTab = false) }.getOrNull()
+            }
+            val uiData = bundle?.uiData
+            val membershipUi = bundle?.membershipUi
+            val hasHomeShelves = uiData?.homeShelves?.isNotEmpty() == true
+            val firstVideos = if (!hasHomeShelves) {
+                val tab = info.tabs.firstOrNull { ChannelTabs.VIDEOS in it.contentFilters }
+                if (tab != null) {
+                    val tabInfo = ChannelTabInfo.getInfo(service, tab)
+                    if (tabInfo.relatedItems.isEmpty() && tabInfo.errors.isNotEmpty()) {
+                        error("Failed to read channel videos: ${tabInfo.errors.first().message}")
+                    }
+                    BrowsePage(tabInfo.relatedItems, tabInfo.nextPage)
+                } else {
+                    BrowsePage(emptyList(), null)
+                }
+            } else {
+                null
+            }
+            val videos = firstVideos?.items?.filterIsInstance<StreamInfoItem>().orEmpty()
+            val hasMembership = membershipUi?.hasMembershipSurface == true
+            val uumo = membershipPlaylistUrl(info.id)
+            val page = ChannelPage(
+                info = info,
+                videos = videos,
+                hasMembership = hasMembership,
+                membershipUrl = if (hasMembership) uumo else null,
+                membershipVideoIds = emptySet(),
+                membershipUi = membershipUi,
+                uiData = uiData
+            )
+            ChannelLoadResult(
+                page = page,
+                videosNext = firstVideos?.next,
+                ongoingLive = null,
+                membershipTabParams = bundle?.membershipTabParams,
+                enriched = false
+            ).also { rememberChannelCache(url, it) }
+        }
+    }
+
+    /**
+     * Memuat data sekunder channel di latar setelah layar sudah tampil: status live berjalan,
+     * playlist membership UUMO (untuk badge & filter Members only), dan detail tab Membership.
+     */
+    suspend fun enrichChannel(requestUrl: String, initial: ChannelLoadResult): ChannelLoadResult = withContext(Dispatchers.IO) {
+        if (initial.enriched) return@withContext initial
+        val page = initial.page
+        val uumo = membershipPlaylistUrl(page.info.id)
+        val liveTab = page.info.tabs.firstOrNull { ChannelTabs.LIVESTREAMS in it.contentFilters }
+        coroutineScope {
+            val liveDeferred = if (liveTab != null) async {
+                runCatching {
+                    channelTabPage(page, ChannelTabs.LIVESTREAMS).items
+                        .filterIsInstance<StreamInfoItem>()
+                        .firstOrNull { it.isOngoingLive() }
+                }.getOrNull()
+            } else null
+            val uumoDeferred = if (uumo != null) async {
+                runCatching { PlaylistInfo.getInfo(uumo) }.getOrNull()
+            } else null
+            val membershipDetailsDeferred = if (initial.membershipTabParams != null && page.membershipUi != null) async {
+                runCatching {
+                    HomeFeed.fetchChannelMembershipTabDetails(page.info.id, initial.membershipTabParams, page.membershipUi)
+                }.getOrNull()
+            } else null
+
+            val ongoingLive = liveDeferred?.await()
+            val pl = uumoDeferred?.await()
+            val fullMembershipUi = membershipDetailsDeferred?.await() ?: page.membershipUi
+
+            val hasMembership = page.hasMembership ||
+                (pl?.relatedItems?.isNotEmpty() == true) ||
+                (fullMembershipUi?.hasMembershipSurface == true)
+            val memberIds = LinkedHashSet<String>(page.membershipVideoIds)
+            pl?.relatedItems?.forEach { item ->
+                item.url.takeIf { it.isNotBlank() }?.let { memberIds.add(InnerTubePlayer.videoIdOf(it) ?: it) }
+            }
+            fullMembershipUi?.highlighted?.forEach { item ->
+                memberIds.add(InnerTubePlayer.videoIdOf(item.url) ?: item.url)
+            }
+            fullMembershipUi?.recentVideos?.forEach { item ->
+                memberIds.add(InnerTubePlayer.videoIdOf(item.url) ?: item.url)
+            }
+            val updatedVideos = if (ongoingLive != null && page.videos.none { it.url == ongoingLive.url }) {
+                listOf(ongoingLive) + page.videos
+            } else {
+                page.videos
+            }
+            val enrichedPage = page.copy(
+                videos = updatedVideos,
+                hasMembership = hasMembership,
+                membershipUrl = if (hasMembership) uumo else page.membershipUrl,
+                membershipVideoIds = memberIds,
+                membershipUi = fullMembershipUi
+            )
+            initial.copy(
+                page = enrichedPage,
+                ongoingLive = ongoingLive,
+                enriched = true
+            ).also { rememberChannelCache(requestUrl, it) }
+        }
     }
 
     suspend fun channel(url: String): ChannelPage = withContext(Dispatchers.IO) {
@@ -466,6 +709,7 @@ object VideoRepository {
     fun evict(url: String) {
         val key = "${YouTubeAuth.sessionRevision}|${videoKey(url)}"
         synchronized(resolveCache) { resolveCache.remove(key) }
+        clearUpcoming(url)
         resolveJobs.remove(key)?.cancel()
     }
 
@@ -478,7 +722,7 @@ object VideoRepository {
             try {
                 // Prefetch tidak masuk resolveJobs: klik user tidak boleh menunggu job latar belakang yang macet.
                 val info = withTimeoutOrNull(45_000) { resolveUncached(url, context) }
-                if (info != null && revision == YouTubeAuth.sessionRevision) {
+                if (info != null && revision == YouTubeAuth.sessionRevision && upcomingInfo(info.url) == null) {
                     storeResolve(key, info)
                 }
             } catch (e: CancellationException) { throw e }
@@ -499,7 +743,7 @@ object VideoRepository {
                 val info = resolveUncached(url, context)
                 check(revision == YouTubeAuth.sessionRevision) { "Account changed" }
                 if (!pending.isCancelled) {
-                    storeResolve(key, info)
+                    if (upcomingInfo(info.url) == null) storeResolve(key, info)
                     pending.complete(info)
                 }
             } catch (e: CancellationException) {
@@ -539,7 +783,9 @@ object VideoRepository {
         }
         val resolved = info ?: run {
             android.util.Log.d("FlufResolve", "primary failed: ${primaryError?.message}")
-            return resolveFallback(url, context) ?: throw (primaryError ?: IllegalStateException("Failed to load video"))
+            return resolveFallback(url, context)
+                ?: InnerTubePlayer.resolveUpcoming(url)
+                ?: throw (primaryError ?: IllegalStateException("Failed to load video"))
         }
         if (resolved.streamType == StreamType.VIDEO_STREAM) {
             liveInfoOf(resolved.url)?.let { live ->
@@ -549,7 +795,12 @@ object VideoRepository {
         }
         val hasStreams = resolved.videoStreams.isNotEmpty() || resolved.videoOnlyStreams.isNotEmpty() || !resolved.hlsUrl.isNullOrBlank() || !resolved.dashMpdUrl.isNullOrBlank()
         android.util.Log.d("FlufResolve", "primary type=${resolved.streamType} hls=${resolved.hlsUrl?.length ?: -1} dash=${resolved.dashMpdUrl?.length ?: -1}")
-        return if (hasStreams) resolved else resolveFallback(url, context) ?: resolved
+        return if (hasStreams) {
+            clearUpcoming(resolved.url)
+            resolved
+        } else {
+            resolveFallback(url, context) ?: InnerTubePlayer.resolveUpcoming(url) ?: resolved
+        }
     }
 
     /**
@@ -717,7 +968,50 @@ data class ChannelMembershipUiData(
 
 data class ChannelLink(
     val title: String,
-    val url: String
+    val url: String,
+    /** Teks link pendek seperti di About YouTube (mis. "instagram.com/mrbeast"). */
+    val displayUrl: String? = null,
+    val faviconUrl: String? = null
+)
+
+/** Isi halaman About channel dari `aboutChannelViewModel` (continuation panel deskripsi). */
+data class ChannelAbout(
+    val description: String? = null,
+    val links: List<ChannelLink> = emptyList(),
+    val channelUrl: String? = null,
+    val channelUrlText: String? = null,
+    val country: String? = null,
+    val joinedDateText: String? = null,
+    val viewCountText: String? = null
+)
+
+/** Komentar post channel dari `commentEntityPayload` respons FEpost_detail. */
+data class PostComment(
+    val id: String,
+    val author: String,
+    val avatarUrl: String?,
+    val publishedText: String,
+    val text: String,
+    val likeCountText: String?,
+    val replyCountText: String?,
+    val repliesToken: String?,
+    val isCreator: Boolean,
+    val isVerified: Boolean
+)
+
+/** Pilihan urutan komentar post (Top / Newest) dari `sortFilterSubMenuRenderer`. */
+data class PostCommentSort(
+    val title: String,
+    val subtitle: String?,
+    val token: String,
+    val selected: Boolean
+)
+
+data class PostCommentsPage(
+    val comments: List<PostComment>,
+    val countText: String? = null,
+    val nextToken: String? = null,
+    val sorts: List<PostCommentSort> = emptyList()
 )
 
 data class ChannelHomeShelf(
@@ -725,7 +1019,20 @@ data class ChannelHomeShelf(
     val videos: List<StreamInfoItem> = emptyList(),
     val shorts: List<ShortsCard> = emptyList(),
     val playlists: List<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem> = emptyList(),
-    val targetTab: String? = null
+    val targetTab: String? = null,
+    val subtitle: String? = null,
+    val channels: List<ChannelShelfChannel> = emptyList(),
+    val posts: List<ChannelPost> = emptyList()
+)
+
+/** Channel di shelf Home (`gridChannelRenderer`), mis. "JIKA TIDAK LIVE BISA CHECK DI CH INI". */
+data class ChannelShelfChannel(
+    val id: String,
+    val name: String,
+    val handle: String?,
+    val avatarUrl: String?,
+    val url: String,
+    val subscriberCountText: String?
 )
 
 data class ChannelPost(
@@ -738,7 +1045,9 @@ data class ChannelPost(
     val attachedVideo: StreamInfoItem? = null,
     val pollChoices: List<String> = emptyList(),
     val voteCountText: String? = null,
-    val replyCountText: String? = null
+    val replyCountText: String? = null,
+    /** `params` browse FEpost_detail dari tombol komentar; null bila komentar tidak tersedia. */
+    val commentsParams: String? = null
 )
 
 data class ChannelPostsPage(
@@ -756,15 +1065,29 @@ data class ChannelUiData(
     val homeTabParams: String? = null,
     val postsTabParams: String? = null,
     val searchTabParams: String? = null,
+    val videosTabParams: String? = null,
+    val shortsTabParams: String? = null,
+    val liveTabParams: String? = null,
     val hasHomeTab: Boolean = false,
     val hasPostsTab: Boolean = false,
     val isSubscribed: Boolean? = null,
-    val homeShelves: List<ChannelHomeShelf> = emptyList()
+    val homeShelves: List<ChannelHomeShelf> = emptyList(),
+    /** Token continuation panel deskripsi untuk memuat `aboutChannelViewModel`. */
+    val aboutToken: String? = null
 )
 
 data class ChannelFetchBundle(
     val uiData: ChannelUiData? = null,
-    val membershipUi: ChannelMembershipUiData? = null
+    val membershipUi: ChannelMembershipUiData? = null,
+    val membershipTabParams: String? = null
+)
+
+data class ChannelLoadResult(
+    val page: ChannelPage,
+    val videosNext: Page? = null,
+    val ongoingLive: StreamInfoItem? = null,
+    val membershipTabParams: String? = null,
+    val enriched: Boolean = false
 )
 
 data class ChannelPage(

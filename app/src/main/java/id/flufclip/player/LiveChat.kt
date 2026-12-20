@@ -79,11 +79,13 @@ import androidx.compose.ui.window.DialogProperties
 import android.content.Intent
 import android.net.Uri
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -94,6 +96,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.concurrent.TimeUnit
+
+private val ChatEmojiTokenRegex = Regex("\\uFFF0\\d+\\uFFF1")
+
+@Composable
+private fun rememberChatImageRequest(url: String?, sizePx: Int = 64): ImageRequest {
+    val context = LocalContext.current
+    return remember(url, sizePx) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(sizePx)
+            .crossfade(false)
+            .build()
+    }
+}
 
 internal data class CustomChatEmoji(
     val emojiId: String,
@@ -1152,13 +1168,17 @@ internal class LiveChatState(val videoUrl: String, val live: Boolean, val postLi
     var sending by mutableStateOf(false)
     var sendError by mutableStateOf<String?>(null)
     var activeSession: ChatSession? = null
+    internal var activePanelCount by mutableIntStateOf(0)
     private var subscriptionRefreshQueued = false
 
-    val visibleMessages: List<ChatMessage>
-        get() = if (live) messages.takeLast(150) else messages.filter { it.offset != null && it.offset <= position }.takeLast(150)
+    val visibleMessages: List<ChatMessage> by derivedStateOf {
+        if (live) messages.takeLast(150)
+        else messages.filter { it.offset != null && it.offset <= position }.takeLast(150)
+    }
 
-    val superChats: List<ChatMessage>
-        get() = visibleMessages.filter { it.isSuperChat || !it.purchaseAmount.isNullOrBlank() }.takeLast(15)
+    val superChats: List<ChatMessage> by derivedStateOf {
+        visibleMessages.filter { it.isSuperChat || !it.purchaseAmount.isNullOrBlank() }.takeLast(15)
+    }
 
     fun retry() {
         subscriptionRefreshQueued = false
@@ -1215,9 +1235,17 @@ internal class LiveChatState(val videoUrl: String, val live: Boolean, val postLi
 }
 
 @Composable
-internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean, player: ExoPlayer): LiveChatState {
+internal fun rememberLiveChat(
+    videoUrl: String,
+    live: Boolean,
+    postLive: Boolean,
+    player: ExoPlayer,
+    active: Boolean = true,
+): LiveChatState {
     val scope = rememberCoroutineScope()
     val state = remember(videoUrl, live, postLive, YouTubeAuth.sessionRevision) { LiveChatState(videoUrl, live, postLive, scope) }
+    val isPollingActive = active && state.activePanelCount > 0
+    val currentPollingActive = rememberUpdatedState(isPollingActive)
 
     LaunchedEffect(state, state.retryTrigger) {
         if (state.videoId.isBlank()) return@LaunchedEffect
@@ -1226,10 +1254,20 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
         state.modeNotice = null
         state.error = null
         state.inputConfig = null
+        state.activeSession = null
         state.actionPanel = if (state.live && !YouTubeAuth.isLoggedIn) LiveChatActionPanel.SignInRequired() else null
         state.hasChat = state.live || state.postLive
         // Video biasa tidak mungkin punya live chat maupun replay chat; jangan buka watch page hanya untuk mencarinya.
         if (!state.live && !state.postLive) { state.loading = false; return@LaunchedEffect }
+        state.loading = false
+
+        suspend fun awaitActive() {
+            if (!currentPollingActive.value) {
+                snapshotFlow { currentPollingActive.value }.first { it }
+            }
+        }
+
+        awaitActive()
         state.loading = true
 
         fun applyBatchMeta(batch: ChatBatch) {
@@ -1293,6 +1331,7 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
                 if (state.live) {
                     state.messages = (state.messages + batch.messages).distinctBy { it.id }.takeLast(500)
                     delay(batch.timeout)
+                    awaitActive()
                 } else {
                     state.messages = (state.messages + batch.messages).distinctBy { it.id }.takeLast(800)
                     batch.messages.mapNotNull { it.offset }.minOrNull()?.let { minOffset = minOf(minOffset, it) }
@@ -1301,8 +1340,9 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
                     if (batch.continuation == null) {
                         var soughtBatch: ChatBatch? = null
                         while (soughtBatch == null) {
+                            awaitActive()
                             val pos = player.currentPosition.coerceAtLeast(0L)
-                            state.position = pos
+                            if (state.position != pos) state.position = pos
                             if (pos + 4_000L < previousPosition || (pos < minOffset && previousPosition >= minOffset)) {
                                 soughtBatch = seekReplayTo(pos)
                                 state.messages = emptyList()
@@ -1310,7 +1350,7 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
                                 maxOffset = soughtBatch.offset ?: pos
                             }
                             previousPosition = pos
-                            delay(200)
+                            delay(if (player.isPlaying) 500L else 1500L)
                         }
                         batch = soughtBatch
                         continue
@@ -1318,8 +1358,9 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
 
                     var didSeek = false
                     while (maxOffset > player.currentPosition + 10_000L) {
+                        awaitActive()
                         val pos = player.currentPosition.coerceAtLeast(0L)
-                        state.position = pos
+                        if (state.position != pos) state.position = pos
                         val jumpedBackward = pos + 4_000L < previousPosition
                         val jumpedForward = pos > maxOffset + 15_000L
                         if (jumpedBackward || jumpedForward) {
@@ -1332,12 +1373,13 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
                             break
                         }
                         previousPosition = pos
-                        delay(200)
+                        delay(if (player.isPlaying) 500L else 1500L)
                     }
                     if (didSeek) continue
 
+                    awaitActive()
                     val pos = player.currentPosition.coerceAtLeast(0L)
-                    state.position = pos
+                    if (state.position != pos) state.position = pos
                     val jumpedBackward = pos + 4_000L < previousPosition
                     val jumpedForward = pos > maxOffset + 15_000L
                     if (jumpedBackward || jumpedForward) {
@@ -1349,8 +1391,9 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
                         continue
                     }
                     previousPosition = pos
-                    delay(150)
+                    delay(if (player.isPlaying) 500L else 1500L)
                 }
+                awaitActive()
                 batch = retryChatRead { withContext(Dispatchers.IO) { session.next() } } ?: break
             }
         } catch (e: CancellationException) {
@@ -1362,10 +1405,12 @@ internal fun rememberLiveChat(videoUrl: String, live: Boolean, postLive: Boolean
         }
     }
 
-    LaunchedEffect(state, player) {
+    LaunchedEffect(state, state.hasChat, player, isPollingActive) {
+        if (!isPollingActive || !state.postLive || !state.hasChat) return@LaunchedEffect
         while (true) {
-            state.position = player.currentPosition.coerceAtLeast(0L)
-            delay(100)
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            if (state.position != pos) state.position = pos
+            delay(if (player.isPlaying) 500L else 1500L)
         }
     }
 
@@ -1543,7 +1588,7 @@ internal fun LiveChatTeaser(
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     val promptText = when {
-                                        panel == null && !state.loading -> "Chat input unavailable"
+                                        panel == null && !state.loading && state.activeSession != null -> "Chat input unavailable"
                                         !displayName.isNullOrBlank() -> "Chat publicly as $displayName..."
                                         else -> "Chat publicly..."
                                     }
@@ -1596,6 +1641,10 @@ internal fun LiveChatFullscreenOverlay(
     state: LiveChatState,
     modifier: Modifier = Modifier
 ) {
+    DisposableEffect(state) {
+        state.activePanelCount++
+        onDispose { state.activePanelCount = (state.activePanelCount - 1).coerceAtLeast(0) }
+    }
     val messages = state.visibleMessages.takeLast(25)
     if (messages.isEmpty() && !state.loading) return
 
@@ -1655,7 +1704,7 @@ internal fun LiveChatFullscreenOverlay(
                 Row(verticalAlignment = Alignment.Top) {
                     if (!msg.authorPhotoUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = msg.authorPhotoUrl,
+                            model = rememberChatImageRequest(msg.authorPhotoUrl, 48),
                             contentDescription = null,
                             modifier = Modifier
                                 .padding(top = 2.dp, end = 6.dp)
@@ -1691,7 +1740,7 @@ internal fun LiveChatFullscreenOverlay(
                         val map = mutableMapOf<String, InlineTextContent>()
                         msg.emoji.forEach { (token, url) ->
                             map[token] = InlineTextContent(Placeholder(16.sp, 16.sp, PlaceholderVerticalAlign.TextCenter)) {
-                                AsyncImage(model = url, contentDescription = "Emoji", modifier = Modifier.fillMaxSize())
+                                AsyncImage(model = rememberChatImageRequest(url, 48), contentDescription = "Emoji", modifier = Modifier.fillMaxSize())
                             }
                         }
                         msg.badges.forEachIndexed { index, badge ->
@@ -1699,7 +1748,7 @@ internal fun LiveChatFullscreenOverlay(
                                 val badgeKey = "fs_badge_${msg.id}_$index"
                                 map[badgeKey] = InlineTextContent(Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.Center)) {
                                     AsyncImage(
-                                        model = badge.imageUrl,
+                                        model = rememberChatImageRequest(badge.imageUrl, 48),
                                         contentDescription = badge.tooltip ?: "Badge membership",
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(2.dp))
@@ -2084,7 +2133,7 @@ private fun LiveChatMessageItem(msg: ChatMessage, compact: Boolean = false) {
     ) {
         if (!msg.authorPhotoUrl.isNullOrBlank()) {
             AsyncImage(
-                model = msg.authorPhotoUrl,
+                model = rememberChatImageRequest(msg.authorPhotoUrl, 64),
                 contentDescription = null,
                 modifier = Modifier
                     .padding(top = 1.dp, end = 10.dp)
@@ -2120,7 +2169,7 @@ private fun LiveChatMessageItem(msg: ChatMessage, compact: Boolean = false) {
             val map = mutableMapOf<String, InlineTextContent>()
             msg.emoji.forEach { (token, url) ->
                 map[token] = InlineTextContent(Placeholder(18.sp, 18.sp, PlaceholderVerticalAlign.TextCenter)) {
-                    AsyncImage(model = url, contentDescription = "Emoji", modifier = Modifier.fillMaxSize())
+                    AsyncImage(model = rememberChatImageRequest(url, 48), contentDescription = "Emoji", modifier = Modifier.fillMaxSize())
                 }
             }
             msg.badges.forEachIndexed { index, badge ->
@@ -2128,7 +2177,7 @@ private fun LiveChatMessageItem(msg: ChatMessage, compact: Boolean = false) {
                     val badgeKey = "badge_${msg.id}_$index"
                     map[badgeKey] = InlineTextContent(Placeholder(15.sp, 15.sp, PlaceholderVerticalAlign.Center)) {
                         AsyncImage(
-                            model = badge.imageUrl,
+                            model = rememberChatImageRequest(badge.imageUrl, 48),
                             contentDescription = badge.tooltip ?: "Badge membership",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(2.dp))
@@ -2139,73 +2188,74 @@ private fun LiveChatMessageItem(msg: ChatMessage, compact: Boolean = false) {
             map
         }
 
-        val annotated = buildAnnotatedString {
-            withStyle(
-                SpanStyle(
-                    fontWeight = FontWeight.Medium,
-                    color = authorColor,
-                    fontSize = 13.sp
-                )
-            ) {
-                append(msg.author)
-            }
+        val annotated = remember(msg.id, authorColor) {
+            buildAnnotatedString {
+                withStyle(
+                    SpanStyle(
+                        fontWeight = FontWeight.Medium,
+                        color = authorColor,
+                        fontSize = 13.sp
+                    )
+                ) {
+                    append(msg.author)
+                }
 
-            if (msg.badges.isNotEmpty()) {
-                msg.badges.forEachIndexed { index, badge ->
-                    append(" ")
-                    if (!badge.imageUrl.isNullOrBlank()) {
-                        val badgeKey = "badge_${msg.id}_$index"
-                        appendInlineContent(badgeKey, badge.tooltip ?: "Badge")
-                    } else {
-                        val badgeColor = when (badge.type) {
-                            "OWNER" -> Color(0xFFFFD600)
-                            "MODERATOR" -> Color(0xFF5E84F1)
-                            "MEMBER" -> Color(0xFF2BA640)
-                            else -> Color.LightGray
-                        }
-                        withStyle(
-                            SpanStyle(
-                                fontSize = 11.sp,
-                                color = badgeColor
-                            )
-                        ) {
-                            when (badge.type) {
-                                "MODERATOR" -> append("🛡️")
-                                "OWNER" -> append("👑")
-                                "VERIFIED" -> append("✓")
-                                "MEMBER" -> append("⭐")
-                                else -> append("•")
+                if (msg.badges.isNotEmpty()) {
+                    msg.badges.forEachIndexed { index, badge ->
+                        append(" ")
+                        if (!badge.imageUrl.isNullOrBlank()) {
+                            val badgeKey = "badge_${msg.id}_$index"
+                            appendInlineContent(badgeKey, badge.tooltip ?: "Badge")
+                        } else {
+                            val badgeColor = when (badge.type) {
+                                "OWNER" -> Color(0xFFFFD600)
+                                "MODERATOR" -> Color(0xFF5E84F1)
+                                "MEMBER" -> Color(0xFF2BA640)
+                                else -> Color.LightGray
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 11.sp,
+                                    color = badgeColor
+                                )
+                            ) {
+                                when (badge.type) {
+                                    "MODERATOR" -> append("🛡️")
+                                    "OWNER" -> append("👑")
+                                    "VERIFIED" -> append("✓")
+                                    "MEMBER" -> append("⭐")
+                                    else -> append("•")
+                                }
                             }
                         }
                     }
-                }
-            } else if (msg.badge != null) {
-                append(" ")
-                withStyle(
-                    SpanStyle(
-                        fontSize = 11.sp,
-                        color = authorColor
-                    )
-                ) {
-                    when (msg.badge) {
-                        "MODERATOR" -> append("🛡️")
-                        "OWNER" -> append("👑")
-                        "MEMBER" -> append("⭐")
-                        else -> append("•")
+                } else if (msg.badge != null) {
+                    append(" ")
+                    withStyle(
+                        SpanStyle(
+                            fontSize = 11.sp,
+                            color = authorColor
+                        )
+                    ) {
+                        when (msg.badge) {
+                            "MODERATOR" -> append("🛡️")
+                            "OWNER" -> append("👑")
+                            "MEMBER" -> append("⭐")
+                            else -> append("•")
+                        }
                     }
                 }
-            }
 
-            append("  ")
+                append("  ")
 
-            val tokens = Regex("\\uFFF0\\d+\\uFFF1")
-            var start = 0
-            tokens.findAll(msg.text).forEach { match ->
-                append(msg.text.substring(start, match.range.first))
-                appendInlineContent(match.value, "emoji")
-                start = match.range.last + 1
+                var start = 0
+                ChatEmojiTokenRegex.findAll(msg.text).forEach { match ->
+                    append(msg.text.substring(start, match.range.first))
+                    appendInlineContent(match.value, "emoji")
+                    start = match.range.last + 1
+                }
+                append(msg.text.substring(start))
             }
-            append(msg.text.substring(start))
         }
 
         Text(
@@ -2360,12 +2410,9 @@ private fun PinnedChatBannerCard(
                 )
             }
 
-            DropdownMenu(
+            FlufMenu(
                 expanded = showMenu,
                 onDismissRequest = { showMenu = false },
-                modifier = Modifier
-                    .background(Color(0xFF252525))
-                    .border(BorderStroke(1.dp, Color(0xFF383838)), RoundedCornerShape(12.dp))
             ) {
                 DropdownMenuItem(
                     leadingIcon = {
@@ -3193,6 +3240,10 @@ internal fun LiveChatPanel(
     subscribed: Boolean? = null,
     onSubscribe: (() -> Unit)? = null
 ) {
+    DisposableEffect(state) {
+        state.activePanelCount++
+        onDispose { state.activePanelCount = (state.activePanelCount - 1).coerceAtLeast(0) }
+    }
     SyncChatOnSubscribe(state, subscribed)
     val scope = rememberCoroutineScope()
     val visible = state.visibleMessages
@@ -3268,7 +3319,7 @@ internal fun LiveChatPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 10.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
@@ -3276,7 +3327,9 @@ internal fun LiveChatPanel(
                         text = if (state.live) "Live chat" else "Live chat replay",
                         color = Color.White,
                         fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -3290,10 +3343,13 @@ internal fun LiveChatPanel(
                         Text(
                             text = subLabel,
                             color = Color(0xFFAAAAAA),
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (state.live && watchingCount > 0L) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Default.Person,
                                 contentDescription = null,
@@ -3304,7 +3360,9 @@ internal fun LiveChatPanel(
                             Text(
                                 text = formatCount(watchingCount),
                                 color = Color(0xFFAAAAAA),
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -3313,7 +3371,7 @@ internal fun LiveChatPanel(
                 if (state.live) {
                     Row(
                         modifier = Modifier
-                            .padding(end = 6.dp)
+                            .padding(end = 2.dp)
                             .clip(RoundedCornerShape(50))
                             .background(Color(0xFF272727))
                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -3325,7 +3383,9 @@ internal fun LiveChatPanel(
                             text = "0 XP",
                             color = Color.White,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -3337,10 +3397,9 @@ internal fun LiveChatPanel(
                     ) {
                         ChatTuneFilterIcon(Modifier.size(22.dp))
                     }
-                    DropdownMenu(
+                    FlufMenu(
                         expanded = showFilterMenu,
                         onDismissRequest = { showFilterMenu = false },
-                        modifier = Modifier.background(Color(0xFF282828))
                     ) {
                         DropdownMenuItem(
                             text = {

@@ -52,6 +52,7 @@ internal data class VideoMeta(
     val membersOnly: Boolean = false,
     val verified: Boolean = false,
     val live: Boolean = false,
+    val upcoming: Boolean = false,
     val progressPercent: Int = -1,
     val resumePositionMs: Long = 0L,
     val playlistId: String? = null,
@@ -378,13 +379,20 @@ internal object HomeFeed {
      * Fetches channel header metadata, Home shelves, tab endpoints (`Home`, `Posts`, search),
      * and membership surfaces in a single `browse` call.
      */
-    suspend fun fetchChannelBundle(channelId: String): ChannelFetchBundle? = withContext(Dispatchers.IO) {
+    suspend fun fetchChannelBundle(
+        channelId: String,
+        includeMembershipTab: Boolean = true
+    ): ChannelFetchBundle? = withContext(Dispatchers.IO) {
         val clean = channelId.trim()
         if (!clean.startsWith("UC") || clean.length <= 2) return@withContext null
         val channelJson = publicOrAccountRequest("browse", JSONObject().put("browseId", clean))
-        val membershipUi = parseChannelMembershipUi(clean, channelJson)
+        val (membershipUi, membershipTabParams) = parseChannelMembershipUi(clean, channelJson, includeMembershipTab)
         val uiData = parseChannelUiData(channelJson)
-        ChannelFetchBundle(uiData = uiData, membershipUi = membershipUi)
+        ChannelFetchBundle(
+            uiData = uiData,
+            membershipUi = membershipUi,
+            membershipTabParams = membershipTabParams
+        )
     }
 
     /**
@@ -393,9 +401,13 @@ internal object HomeFeed {
      * tab sections (member tier header, perks, highlighted & recent carousels).
      */
     suspend fun fetchChannelMembershipUi(channelId: String): ChannelMembershipUiData? =
-        fetchChannelBundle(channelId)?.membershipUi
+        fetchChannelBundle(channelId, includeMembershipTab = true)?.membershipUi
 
-    private suspend fun parseChannelMembershipUi(clean: String, channelJson: JSONObject): ChannelMembershipUiData {
+    private suspend fun parseChannelMembershipUi(
+        clean: String,
+        channelJson: JSONObject,
+        includeMembershipTab: Boolean
+    ): Pair<ChannelMembershipUiData, String?> {
 
         var headerButtonLabel = "Join"
         var sponsorParams: String? = null
@@ -464,140 +476,154 @@ internal object HomeFeed {
         val isMemberHeader = headerButtonLabel.equals("See perks", ignoreCase = true) ||
             headerButtonLabel.equals("Upgrade", ignoreCase = true)
 
-        var tierTitle: String? = null
-        var statusLabel: String? = if (isMemberHeader) "Member" else null
-        var tenureLabel: String? = null
-        var memberAvatarUrl: String? = null
-        val perks = mutableListOf<ChannelPerkItem>()
-        val highlighted = mutableListOf<StreamInfoItem>()
-        val recentVideos = mutableListOf<StreamInfoItem>()
+        val base = ChannelMembershipUiData(
+            isJoinedMember = isMemberHeader || membershipTabParams != null,
+            headerButtonLabel = if (isMemberHeader || membershipTabParams != null) "See perks" else headerButtonLabel,
+            memberStatusLabel = if (isMemberHeader) "Member" else null,
+            ourMembersTitle = ourMembersTitle,
+            ourMembersSubtitle = ourMembersSubtitle,
+            ourMembersAvatars = ourMembersAvatars.distinct().take(12),
+        )
+        val resolved = if (includeMembershipTab && membershipTabParams != null) {
+            fetchChannelMembershipTabDetails(clean, membershipTabParams!!, base)
+        } else {
+            base
+        }
+        return resolved to membershipTabParams
+    }
 
-        if (membershipTabParams != null) {
-            val memJson = runCatching {
-                publicOrAccountRequest("browse", JSONObject().put("browseId", clean).put("params", membershipTabParams))
-            }.getOrNull()
-            if (memJson != null) {
-                fun collectShelfStreams(container: Any?, target: MutableList<StreamInfoItem>) {
-                    val seenUrls = target.mapTo(HashSet()) { it.url }
-                    fun visitStream(n: Any?) {
-                        when (n) {
-                            is JSONArray -> for (i in 0 until n.length()) visitStream(n.opt(i))
-                            is JSONObject -> {
-                                n.optJSONObject("lockupViewModel")?.let { lk ->
-                                    parseLockup(lk)?.let { parsed ->
-                                        rememberMeta(parsed.item.url, parsed.meta.copy(membersOnly = true))
-                                        if (seenUrls.add(parsed.item.url)) target.add(parsed.item)
-                                    }
-                                }
-                                val vr = n.optJSONObject("videoRenderer") ?: n.optJSONObject("gridVideoRenderer")
-                                if (vr != null) {
-                                    parseVideoRenderer(vr)?.let { item ->
-                                        val existing = metaOf(item.url)
-                                        if (existing != null) rememberMeta(item.url, existing.copy(membersOnly = true))
-                                        if (seenUrls.add(item.url)) target.add(item)
-                                    }
-                                }
-                                for (k in n.keys()) {
-                                    if (k != "lockupViewModel" && k != "videoRenderer" && k != "gridVideoRenderer") {
-                                        visitStream(n.opt(k))
-                                    }
-                                }
+    suspend fun fetchChannelMembershipTabDetails(
+        channelId: String,
+        membershipTabParams: String,
+        base: ChannelMembershipUiData
+    ): ChannelMembershipUiData = withContext(Dispatchers.IO) {
+        val clean = channelId.trim()
+        val memJson = runCatching {
+            publicOrAccountRequest("browse", JSONObject().put("browseId", clean).put("params", membershipTabParams))
+        }.getOrNull() ?: return@withContext base
+
+        var tierTitle: String? = base.memberTierTitle
+        var statusLabel: String? = base.memberStatusLabel
+        var tenureLabel: String? = base.memberTenureLabel
+        var memberAvatarUrl: String? = base.memberAvatarUrl
+        val perks = base.perks.toMutableList()
+        val highlighted = base.highlighted.toMutableList()
+        val recentVideos = base.recentVideos.toMutableList()
+
+        fun collectShelfStreams(container: Any?, target: MutableList<StreamInfoItem>) {
+            val seenUrls = target.mapTo(HashSet()) { it.url }
+            fun visitStream(n: Any?) {
+                when (n) {
+                    is JSONArray -> for (i in 0 until n.length()) visitStream(n.opt(i))
+                    is JSONObject -> {
+                        n.optJSONObject("lockupViewModel")?.let { lk ->
+                            parseLockup(lk)?.let { parsed ->
+                                rememberMeta(parsed.item.url, parsed.meta.copy(membersOnly = true))
+                                if (seenUrls.add(parsed.item.url)) target.add(parsed.item)
                             }
                         }
-                    }
-                    visitStream(container)
-                }
-
-                fun extractMemberMetadata(n: Any?) {
-                    when (n) {
-                        is JSONArray -> for (i in 0 until n.length()) extractMemberMetadata(n.opt(i))
-                        is JSONObject -> {
-                            n.optJSONObject("shelfRenderer")?.let { shelf ->
-                                val st = text(shelf.optJSONObject("title"))
-                                val dest = when {
-                                    st.contains("highlight", ignoreCase = true) -> highlighted
-                                    st.contains("recent", ignoreCase = true) || st.contains("video", ignoreCase = true) -> recentVideos
-                                    else -> null
-                                }
-                                if (dest != null) collectShelfStreams(shelf.optJSONObject("content"), dest)
-                            }
-                            n.optJSONObject("sponsorshipsTierRenderer")?.let { tr ->
-                                if (tierTitle == null) tierTitle = text(tr.optJSONObject("title")).ifBlank { null }
-                            }
-                            n.optJSONObject("sponsorshipsHeaderRenderer")?.let { hr ->
-                                if (tierTitle == null) tierTitle = text(hr.optJSONObject("title")).ifBlank { null }
-                                if (memberAvatarUrl == null) {
-                                    val thumbs = hr.optJSONObject("avatar")?.optJSONArray("thumbnails")
-                                    memberAvatarUrl = absoluteUrl(thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url"))
-                                }
-                            }
-                            n.optJSONObject("sponsorshipsPerkRenderer")?.let { pr ->
-                                val t = text(pr.optJSONObject("title"))
-                                if (t.isNotBlank() && perks.none { it.title == t }) {
-                                    val kind = if (t.contains("post", ignoreCase = true)) "posts" else "videos"
-                                    perks.add(ChannelPerkItem(t, kind))
-                                }
-                            }
-                            for (k in n.keys()) {
-                                if (k != "shelfRenderer") extractMemberMetadata(n.opt(k))
+                        val vr = n.optJSONObject("videoRenderer") ?: n.optJSONObject("gridVideoRenderer")
+                        if (vr != null) {
+                            parseVideoRenderer(vr)?.let { item ->
+                                val existing = metaOf(item.url)
+                                if (existing != null) rememberMeta(item.url, existing.copy(membersOnly = true))
+                                if (seenUrls.add(item.url)) target.add(item)
                             }
                         }
-                    }
-                }
-                extractMemberMetadata(memJson.optJSONObject("contents"))
-
-                // Also scan textual EML models inside the first member header section (tier/months/perks)
-                val firstSection = memJson.optJSONObject("contents")
-                    ?.optJSONObject("twoColumnBrowseResultsRenderer")
-                    ?.optJSONArray("tabs")
-                    ?.let { arr ->
-                        (0 until arr.length()).asSequence()
-                            .mapNotNull { arr.optJSONObject(it)?.optJSONObject("tabRenderer") }
-                            .firstOrNull { it.optBoolean("selected") }
-                    }
-                    ?.optJSONObject("content")
-                    ?.optJSONObject("sectionListRenderer")
-                    ?.optJSONArray("contents")
-                    ?.optJSONObject(0)
-                if (firstSection != null) {
-                    val strings = mutableListOf<String>()
-                    fun gatherStrings(v: Any?) {
-                        when (v) {
-                            is JSONArray -> for (i in 0 until v.length()) gatherStrings(v.opt(i))
-                            is JSONObject -> for (k in v.keys()) {
-                                if (k == "content" || k == "simpleText" || k == "text") {
-                                    val s = v.optString(k).trim()
-                                    if (s.length in 3..64 && !s.startsWith("http")) strings.add(s)
-                                } else {
-                                    gatherStrings(v.opt(k))
-                                }
+                        for (k in n.keys()) {
+                            if (k != "lockupViewModel" && k != "videoRenderer" && k != "gridVideoRenderer") {
+                                visitStream(n.opt(k))
                             }
-                        }
-                    }
-                    gatherStrings(firstSection)
-                    for (s in strings) {
-                        if (tierTitle == null && s.startsWith("#")) tierTitle = s
-                        else if (statusLabel == null && s.equals("Member", ignoreCase = true)) statusLabel = "Member"
-                        else if (tenureLabel == null && Regex("\\d+\\s+(month|months|year|years|day|days)", RegexOption.IGNORE_CASE).matches(s)) {
-                            tenureLabel = s
-                        } else if ((s.contains("Members-only", ignoreCase = true) || s.contains("Loyalty", ignoreCase = true) || s.contains("emoji", ignoreCase = true)) && perks.none { it.title == s }) {
-                            perks.add(ChannelPerkItem(s, if (s.contains("post", ignoreCase = true)) "posts" else "videos"))
                         }
                     }
                 }
             }
+            visitStream(container)
         }
 
-        return ChannelMembershipUiData(
-            isJoinedMember = isMemberHeader || membershipTabParams != null,
-            headerButtonLabel = if (isMemberHeader || membershipTabParams != null) "See perks" else headerButtonLabel,
+        fun extractMemberMetadata(n: Any?) {
+            when (n) {
+                is JSONArray -> for (i in 0 until n.length()) extractMemberMetadata(n.opt(i))
+                is JSONObject -> {
+                    n.optJSONObject("shelfRenderer")?.let { shelf ->
+                        val st = text(shelf.optJSONObject("title"))
+                        val dest = when {
+                            st.contains("highlight", ignoreCase = true) -> highlighted
+                            st.contains("recent", ignoreCase = true) || st.contains("video", ignoreCase = true) -> recentVideos
+                            else -> null
+                        }
+                        if (dest != null) collectShelfStreams(shelf.optJSONObject("content"), dest)
+                    }
+                    n.optJSONObject("sponsorshipsTierRenderer")?.let { tr ->
+                        if (tierTitle == null) tierTitle = text(tr.optJSONObject("title")).ifBlank { null }
+                    }
+                    n.optJSONObject("sponsorshipsHeaderRenderer")?.let { hr ->
+                        if (tierTitle == null) tierTitle = text(hr.optJSONObject("title")).ifBlank { null }
+                        if (memberAvatarUrl == null) {
+                            val thumbs = hr.optJSONObject("avatar")?.optJSONArray("thumbnails")
+                            memberAvatarUrl = absoluteUrl(thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url"))
+                        }
+                    }
+                    n.optJSONObject("sponsorshipsPerkRenderer")?.let { pr ->
+                        val t = text(pr.optJSONObject("title"))
+                        if (t.isNotBlank() && perks.none { it.title == t }) {
+                            val kind = if (t.contains("post", ignoreCase = true)) "posts" else "videos"
+                            perks.add(ChannelPerkItem(t, kind))
+                        }
+                    }
+                    for (k in n.keys()) {
+                        if (k != "shelfRenderer") extractMemberMetadata(n.opt(k))
+                    }
+                }
+            }
+        }
+        extractMemberMetadata(memJson.optJSONObject("contents"))
+
+        // Also scan textual EML models inside the first member header section (tier/months/perks)
+        val firstSection = memJson.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.let { arr ->
+                (0 until arr.length()).asSequence()
+                    .mapNotNull { arr.optJSONObject(it)?.optJSONObject("tabRenderer") }
+                    .firstOrNull { it.optBoolean("selected") }
+            }
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+            ?.optJSONObject(0)
+        if (firstSection != null) {
+            val strings = mutableListOf<String>()
+            fun gatherStrings(v: Any?) {
+                when (v) {
+                    is JSONArray -> for (i in 0 until v.length()) gatherStrings(v.opt(i))
+                    is JSONObject -> for (k in v.keys()) {
+                        if (k == "content" || k == "simpleText" || k == "text") {
+                            val s = v.optString(k).trim()
+                            if (s.length in 3..64 && !s.startsWith("http")) strings.add(s)
+                        } else {
+                            gatherStrings(v.opt(k))
+                        }
+                    }
+                }
+            }
+            gatherStrings(firstSection)
+            for (s in strings) {
+                if (tierTitle == null && s.startsWith("#")) tierTitle = s
+                else if (statusLabel == null && s.equals("Member", ignoreCase = true)) statusLabel = "Member"
+                else if (tenureLabel == null && Regex("\\d+\\s+(month|months|year|years|day|days)", RegexOption.IGNORE_CASE).matches(s)) {
+                    tenureLabel = s
+                } else if ((s.contains("Members-only", ignoreCase = true) || s.contains("Loyalty", ignoreCase = true) || s.contains("emoji", ignoreCase = true)) && perks.none { it.title == s }) {
+                    perks.add(ChannelPerkItem(s, if (s.contains("post", ignoreCase = true)) "posts" else "videos"))
+                }
+            }
+        }
+
+        base.copy(
             memberTierTitle = tierTitle,
             memberStatusLabel = statusLabel,
             memberTenureLabel = tenureLabel,
             memberAvatarUrl = memberAvatarUrl,
-            ourMembersTitle = ourMembersTitle,
-            ourMembersSubtitle = ourMembersSubtitle,
-            ourMembersAvatars = ourMembersAvatars.distinct().take(12),
             perks = perks.distinctBy { it.title }.take(6),
             highlighted = highlighted,
             recentVideos = recentVideos
@@ -654,15 +680,18 @@ internal object HomeFeed {
             ?.takeIf { it.isNotBlank() }
             ?: text(c4Header?.optJSONObject("tagline")?.optJSONObject("channelTaglineRenderer")).ifBlank { null }
 
-        val attributionText = pageHeader?.optJSONObject("attribution")?.optJSONObject("attributionViewModel")?.optJSONObject("text")
+        val attribution = pageHeader?.optJSONObject("attribution")?.optJSONObject("attributionViewModel")
+        val attributionText = attribution?.optJSONObject("text")
         val rawSummary = attributionText?.optString("content")?.trim()?.takeIf { it.isNotBlank() }
+        // YouTube mengirim "and 1 more link" terpisah di suffix; gabungkan agar ringkasan sama dengan header YouTube.
+        val attributionSuffix = attribution?.optJSONObject("suffix")?.optString("content")?.trim()?.takeIf { it.isNotBlank() }
         val links = mutableListOf<ChannelLink>()
         extractLinksFromCommandRuns(attributionText?.optJSONArray("commandRuns"), rawSummary, links)
         collectChannelLinks(header, links)
         collectChannelLinks(channelJson.optJSONArray("engagementPanels"), links)
         val distinctLinks = links.distinctBy { it.url }
 
-        val linksSummary = rawSummary ?: when (distinctLinks.size) {
+        val linksSummary = rawSummary?.let { text -> listOfNotNull(text, attributionSuffix).joinToString(" ") } ?: when (distinctLinks.size) {
             0 -> null
             1 -> distinctLinks[0].title.ifBlank { distinctLinks[0].url.removePrefix("https://").removePrefix("http://") }
             else -> "${distinctLinks[0].title} and ${distinctLinks.size - 1} more ${if (distinctLinks.size - 1 == 1) "link" else "links"}"
@@ -690,6 +719,9 @@ internal object HomeFeed {
         var homeTabParams: String? = null
         var postsTabParams: String? = null
         var searchTabParams: String? = null
+        var videosTabParams: String? = null
+        var shortsTabParams: String? = null
+        var liveTabParams: String? = null
         var hasHomeTab = false
         var hasPostsTab = false
         var homeShelves: List<ChannelHomeShelf> = emptyList()
@@ -708,17 +740,30 @@ internal object HomeFeed {
                     ?.let { searchTabParams = it }
                 val tr = entry.optJSONObject("tabRenderer") ?: continue
                 val title = tr.optString("title")
-                val params = tr.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")?.optString("params")
+                val endpoint = tr.optJSONObject("endpoint")
+                val params = endpoint?.optJSONObject("browseEndpoint")?.optString("params")
                     ?.takeIf { it.isNotBlank() }
+                val tabUrl = endpoint?.optJSONObject("commandMetadata")?.optJSONObject("webCommandMetadata")
+                    ?.optString("url").orEmpty()
                 when {
-                    title.equals("Home", ignoreCase = true) -> {
+                    tabUrl.endsWith("/featured") || title.equals("Home", ignoreCase = true) -> {
                         hasHomeTab = true
                         if (params != null) homeTabParams = params
                         if (tr.optBoolean("selected")) {
                             homeShelves = parseChannelHomeShelves(tr.optJSONObject("content"))
                         }
                     }
-                    title.equals("Posts", ignoreCase = true) || title.equals("Community", ignoreCase = true) -> {
+                    tabUrl.endsWith("/videos") || title.equals("Videos", ignoreCase = true) -> {
+                        if (params != null) videosTabParams = params
+                    }
+                    tabUrl.endsWith("/shorts") || title.equals("Shorts", ignoreCase = true) -> {
+                        if (params != null) shortsTabParams = params
+                    }
+                    tabUrl.endsWith("/streams") || title.equals("Live", ignoreCase = true) -> {
+                        if (params != null) liveTabParams = params
+                    }
+                    tabUrl.endsWith("/posts") || tabUrl.endsWith("/community") ||
+                        title.equals("Posts", ignoreCase = true) || title.equals("Community", ignoreCase = true) -> {
                         hasPostsTab = true
                         if (params != null) postsTabParams = params
                     }
@@ -736,10 +781,41 @@ internal object HomeFeed {
             homeTabParams = homeTabParams,
             postsTabParams = postsTabParams,
             searchTabParams = searchTabParams,
+            videosTabParams = videosTabParams,
+            shortsTabParams = shortsTabParams,
+            liveTabParams = liveTabParams,
             hasHomeTab = hasHomeTab,
             hasPostsTab = hasPostsTab,
             isSubscribed = isSubscribed,
-            homeShelves = homeShelves
+            homeShelves = homeShelves,
+            aboutToken = findContinuationToken(pageHeader?.optJSONObject("description"))
+        )
+    }
+
+    /** Memuat halaman About channel (`aboutChannelViewModel`) lewat token dari [ChannelUiData.aboutToken]. */
+    suspend fun fetchChannelAbout(token: String): ChannelAbout? = withContext(Dispatchers.IO) {
+        val json = publicOrAccountRequest("browse", JSONObject().put("continuation", token))
+        fun find(node: Any?): JSONObject? {
+            when (node) {
+                is JSONArray -> for (i in 0 until node.length()) find(node.opt(i))?.let { return it }
+                is JSONObject -> {
+                    node.optJSONObject("aboutChannelViewModel")?.let { return it }
+                    for (k in node.keys()) find(node.opt(k))?.let { return it }
+                }
+            }
+            return null
+        }
+        val about = find(json) ?: return@withContext null
+        val links = mutableListOf<ChannelLink>()
+        collectChannelLinks(about.optJSONArray("links"), links)
+        ChannelAbout(
+            description = about.optString("description").trim().ifBlank { null },
+            links = links.distinctBy { it.url },
+            channelUrl = about.optString("canonicalChannelUrl").ifBlank { null },
+            channelUrlText = about.optString("displayCanonicalChannelUrl").ifBlank { null },
+            country = about.optString("country").ifBlank { null },
+            joinedDateText = about.optJSONObject("joinedDateText")?.optString("content")?.ifBlank { null },
+            viewCountText = about.optString("viewCountText").ifBlank { null }
         )
     }
 
@@ -796,7 +872,14 @@ internal object HomeFeed {
                     val rawUrl = cmdUrl?.takeIf { it.isNotBlank() } ?: linkObj?.optString("content").orEmpty()
                     if (rawUrl.isNotBlank()) {
                         val cleanUrl = unwrapYoutubeRedirectUrl(rawUrl)
-                        out.add(ChannelLink(title = title.ifBlank { cleanUrl }, url = cleanUrl))
+                        out.add(
+                            ChannelLink(
+                                title = title.ifBlank { cleanUrl },
+                                url = cleanUrl,
+                                displayUrl = linkObj?.optString("content")?.trim()?.ifBlank { null },
+                                faviconUrl = absoluteUrl(pickThumbnailUrl(linkVm.optJSONObject("favicon")?.optJSONArray("sources"), preferredWidth = 48))
+                            )
+                        )
                     }
                 }
                 node.optJSONObject("channelHeaderLinksRenderer")?.let { legacyLinks ->
@@ -837,14 +920,35 @@ internal object HomeFeed {
             else -> null
         }
 
-        fun extractShelfItems(list: JSONArray?, title: String) {
+        fun extractShelfItems(list: JSONArray?, title: String, subtitle: String? = null) {
             if (list == null) return
             val videos = mutableListOf<StreamInfoItem>()
             val shorts = mutableListOf<ShortsCard>()
             val playlists = mutableListOf<PlaylistInfoItem>()
+            val channels = mutableListOf<ChannelShelfChannel>()
+            val postNodes = JSONArray()
             for (i in 0 until list.length()) {
                 val entry = list.optJSONObject(i) ?: continue
                 val item = entry.optJSONObject("richItemRenderer")?.optJSONObject("content") ?: entry
+                item.optJSONObject("gridChannelRenderer")?.let { ch ->
+                    val id = ch.optString("channelId")
+                    val name = text(ch.optJSONObject("title"))
+                    if (id.startsWith("UC") && name.isNotBlank()) {
+                        val base = ch.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+                            ?.optString("canonicalBaseUrl").orEmpty()
+                        channels.add(
+                            ChannelShelfChannel(
+                                id = id,
+                                name = name,
+                                handle = base.removePrefix("/").takeIf { it.startsWith("@") },
+                                avatarUrl = absoluteUrl(pickBestThumbnailUrl(ch.optJSONObject("thumbnail")?.optJSONArray("thumbnails"))),
+                                url = if (base.startsWith("/")) "$HOST$base" else "$HOST/channel/$id",
+                                subscriberCountText = text(ch.optJSONObject("subscriberCountText")).ifBlank { null }
+                            )
+                        )
+                    }
+                }
+                if (item.has("postRenderer")) postNodes.put(item)
                 item.optJSONObject("shortsLockupViewModel")?.let { card -> parseShortsCard(card)?.let { shorts.add(it) } }
                 item.optJSONObject("reelItemRenderer")?.let { reel -> parseReelItemRenderer(reel)?.let { shorts.add(it) } }
                 val pl = item.optJSONObject("gridPlaylistRenderer") ?: item.optJSONObject("playlistRenderer")
@@ -863,7 +967,11 @@ internal object HomeFeed {
                 val vr = item.optJSONObject("videoRenderer") ?: item.optJSONObject("gridVideoRenderer")
                 if (vr != null) parseVideoRenderer(vr)?.let { videos.add(it) }
             }
-            if (videos.isNotEmpty() || shorts.isNotEmpty() || playlists.isNotEmpty()) {
+            // Shelf Posts memakai postRenderer yang isinya sama dengan backstagePostRenderer tab Posts.
+            val posts = if (postNodes.length() > 0) {
+                parseChannelPostsPage(JSONObject().put("onResponseReceivedEndpoints", postNodes)).posts
+            } else emptyList()
+            if (videos.isNotEmpty() || shorts.isNotEmpty() || playlists.isNotEmpty() || channels.isNotEmpty() || posts.isNotEmpty()) {
                 val resolvedTitle = title.ifBlank { if (shorts.isNotEmpty()) "Shorts" else if (playlists.isNotEmpty()) "Playlists" else "Videos" }
                 shelves.add(
                     ChannelHomeShelf(
@@ -871,7 +979,15 @@ internal object HomeFeed {
                         videos = videos.distinctBy { it.url },
                         shorts = shorts.distinctBy { it.videoId },
                         playlists = playlists.distinctBy { it.url },
-                        targetTab = targetTabFor(resolvedTitle, videos, shorts, playlists)
+                        // Shelf channel tidak punya tab tujuan; judul seperti "JIKA TIDAK LIVE..." jangan membuka tab Live.
+                        targetTab = when {
+                            posts.isNotEmpty() -> VideoRepository.TAB_POSTS
+                            channels.isNotEmpty() -> null
+                            else -> targetTabFor(resolvedTitle, videos, shorts, playlists)
+                        },
+                        subtitle = subtitle?.takeIf { it.isNotBlank() },
+                        channels = channels.distinctBy { it.id },
+                        posts = posts
                     )
                 )
             }
@@ -903,7 +1019,7 @@ internal object HomeFeed {
                 val content = shelf.optJSONObject("content")
                 val list = content?.optJSONObject("horizontalListRenderer")?.optJSONArray("items")
                     ?: content?.optJSONObject("expandedShelfContentsRenderer")?.optJSONArray("items")
-                extractShelfItems(list, title)
+                extractShelfItems(list, title, text(shelf.optJSONObject("subtitle")))
                 return
             }
             val directShelf = node.optJSONObject("reelShelfRenderer")
@@ -924,6 +1040,253 @@ internal object HomeFeed {
             sections.optJSONObject(i)?.let { visitNode(it) }
         }
         return shelves
+    }
+
+    internal data class ChannelTabSortPage(
+        val items: List<StreamInfoItem>,
+        val nextToken: String?
+    )
+
+    private fun shortCardToStreamItem(card: ShortsCard, channelId: String?): StreamInfoItem =
+        StreamInfoItem(
+            ServiceList.YouTube.serviceId,
+            "$HOST/shorts/${card.videoId}",
+            card.title.ifBlank { "Short" },
+            StreamType.VIDEO_STREAM
+        ).apply {
+            isShortFormContent = true
+            viewCount = parseViews(card.viewsText)
+            if (card.thumbnailUrl.isNotBlank()) {
+                thumbnails = listOf(Image(card.thumbnailUrl, 1280, 720, Image.ResolutionLevel.HIGH))
+            }
+            if (!channelId.isNullOrBlank()) {
+                uploaderUrl = "$HOST/channel/$channelId"
+            }
+        }
+
+    private fun parseChannelGridItems(
+        root: Any?,
+        fallbackChannelId: String?,
+        out: MutableList<StreamInfoItem>,
+        seen: MutableSet<String>
+    ): String? {
+        val token = TokenHolder()
+        fun addStream(item: StreamInfoItem?) {
+            if (item != null && seen.add(item.url)) out.add(item)
+        }
+        fun visit(node: Any?) {
+            when (node) {
+                is JSONArray -> for (i in 0 until node.length()) visit(node.opt(i))
+                is JSONObject -> {
+                    node.optJSONObject("continuationItemRenderer")?.let { cont ->
+                        cont.optJSONObject("continuationEndpoint")
+                            ?.optJSONObject("continuationCommand")
+                            ?.optString("token")
+                            ?.takeIf { it.isNotBlank() && token.value == null }
+                            ?.let { token.value = it }
+                        return
+                    }
+                    val content = node.optJSONObject("richItemRenderer")?.optJSONObject("content")
+                    if (content != null) {
+                        val parsed = content.optJSONObject("lockupViewModel")?.let { parseLockupViewModel(it) }
+                            ?: content.optJSONObject("videoRenderer")?.let { parseVideoRenderer(it) }
+                            ?: content.optJSONObject("shortsLockupViewModel")?.let { parseShortsCard(it)?.let { card -> shortCardToStreamItem(card, fallbackChannelId) } }
+                            ?: content.optJSONObject("reelItemRenderer")?.let { parseReelItemRenderer(it)?.let { card -> shortCardToStreamItem(card, fallbackChannelId) } }
+                        addStream(parsed)
+                        return
+                    }
+                    for (k in node.keys()) {
+                        if (k != "header" && k != "trackingParams" && k != "frameworkUpdates") visit(node.opt(k))
+                    }
+                }
+            }
+        }
+        visit(root)
+        return token.value
+    }
+
+    private fun findChannelSortChipToken(tabContent: JSONObject?, sortOrder: ChannelSortOrder): String? {
+        val header = tabContent?.optJSONObject("richGridRenderer")?.optJSONObject("header") ?: return null
+        val targetIndex = when (sortOrder) {
+            ChannelSortOrder.LATEST -> 0
+            ChannelSortOrder.POPULAR -> 1
+            ChannelSortOrder.OLDEST -> 2
+        }
+        val targetKeywords = when (sortOrder) {
+            ChannelSortOrder.LATEST -> listOf("latest", "terbaru", "recently")
+            ChannelSortOrder.POPULAR -> listOf("popular", "populer")
+            ChannelSortOrder.OLDEST -> listOf("oldest", "terlama")
+        }
+
+        header.optJSONObject("chipBarViewModel")?.optJSONArray("chips")?.let { chips ->
+            var fallback: String? = null
+            for (i in 0 until chips.length()) {
+                val chip = chips.optJSONObject(i)?.optJSONObject("chipViewModel") ?: continue
+                val tok = chip.optJSONObject("tapCommand")
+                    ?.optJSONObject("innertubeCommand")
+                    ?.optJSONObject("continuationCommand")
+                    ?.optString("token")
+                    ?.takeIf { it.isNotBlank() } ?: continue
+                val label = chip.optString("text").lowercase(Locale.ROOT)
+                if (targetKeywords.any { label.contains(it) }) return tok
+                if (i == targetIndex) fallback = tok
+            }
+            if (fallback != null) return fallback
+        }
+
+        header.optJSONObject("feedFilterChipBarRenderer")?.optJSONArray("contents")?.let { chips ->
+            var fallback: String? = null
+            for (i in 0 until chips.length()) {
+                val chip = chips.optJSONObject(i)?.optJSONObject("chipCloudChipRenderer") ?: continue
+                val tok = chip.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("continuationCommand")
+                    ?.optString("token")
+                    ?.takeIf { it.isNotBlank() } ?: continue
+                val label = text(chip.optJSONObject("text")).lowercase(Locale.ROOT)
+                if (targetKeywords.any { label.contains(it) }) return tok
+                if (i == targetIndex) fallback = tok
+            }
+            if (fallback != null) return fallback
+        }
+        return null
+    }
+
+    suspend fun fetchChannelTabContinuation(
+        continuationToken: String,
+        channelId: String? = null
+    ): ChannelTabSortPage = withContext(Dispatchers.IO) {
+        val json = publicOrAccountRequest("browse", JSONObject().put("continuation", continuationToken))
+        val items = mutableListOf<StreamInfoItem>()
+        val seen = mutableSetOf<String>()
+        var nextToken: String? = null
+        val actions = json.optJSONArray("onResponseReceivedActions")
+        if (actions != null) {
+            for (i in 0 until actions.length()) {
+                val action = actions.optJSONObject(i) ?: continue
+                val contItems = action.optJSONObject("reloadContinuationItemsCommand")?.optJSONArray("continuationItems")
+                    ?: action.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+                    ?: continue
+                val tok = parseChannelGridItems(contItems, channelId, items, seen)
+                if (tok != null && nextToken == null) nextToken = tok
+            }
+        }
+        if (items.isEmpty()) {
+            val contGrid = json.optJSONObject("continuationContents")
+                ?.optJSONObject("richGridContinuation")
+                ?.optJSONArray("contents")
+            if (contGrid != null) {
+                nextToken = parseChannelGridItems(contGrid, channelId, items, seen)
+            }
+        }
+        ChannelTabSortPage(items = items, nextToken = nextToken ?: findContinuationToken(json))
+    }
+
+    suspend fun fetchChannelTabSorted(
+        channelId: String,
+        tabFilter: String,
+        tabParams: String?,
+        sortOrder: ChannelSortOrder
+    ): ChannelTabSortPage? = withContext(Dispatchers.IO) {
+        val clean = channelId.trim()
+        if (!clean.startsWith("UC")) return@withContext null
+        var resolvedParams = tabParams?.takeIf { it.isNotBlank() }
+        if (resolvedParams == null) {
+            val rootJson = publicOrAccountRequest("browse", JSONObject().put("browseId", clean))
+            val tabs = rootJson.optJSONObject("contents")
+                ?.optJSONObject("twoColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")
+            if (tabs != null) {
+                for (i in 0 until tabs.length()) {
+                    val tr = tabs.optJSONObject(i)?.optJSONObject("tabRenderer") ?: continue
+                    val endpoint = tr.optJSONObject("endpoint")
+                    val tabUrl = endpoint?.optJSONObject("commandMetadata")?.optJSONObject("webCommandMetadata")
+                        ?.optString("url").orEmpty()
+                    val title = tr.optString("title")
+                    val matches = when (tabFilter) {
+                        ChannelTabs.VIDEOS -> tabUrl.endsWith("/videos") || title.equals("Videos", ignoreCase = true)
+                        ChannelTabs.SHORTS -> tabUrl.endsWith("/shorts") || title.equals("Shorts", ignoreCase = true)
+                        ChannelTabs.LIVESTREAMS -> tabUrl.endsWith("/streams") || title.equals("Live", ignoreCase = true)
+                        else -> false
+                    }
+                    if (matches) {
+                        resolvedParams = endpoint?.optJSONObject("browseEndpoint")?.optString("params")
+                            ?.takeIf { it.isNotBlank() }
+                        if (resolvedParams != null) break
+                    }
+                }
+            }
+        }
+        val params = resolvedParams ?: return@withContext null
+        val tabJson = publicOrAccountRequest("browse", JSONObject().put("browseId", clean).put("params", params))
+        val tabs = tabJson.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs") ?: return@withContext null
+        var selectedTabContent: JSONObject? = null
+        for (i in 0 until tabs.length()) {
+            val tr = tabs.optJSONObject(i)?.optJSONObject("tabRenderer") ?: continue
+            if (tr.optBoolean("selected")) {
+                selectedTabContent = tr.optJSONObject("content")
+                break
+            }
+        }
+        val sortToken = findChannelSortChipToken(selectedTabContent, sortOrder) ?: return@withContext null
+        fetchChannelTabContinuation(sortToken, clean)
+    }
+
+    /**
+     * Extract video items from YouTube's "Latest from <Channel>" search shelf (`shelfRenderer`),
+     * which NewPipe's SearchExtractor skips.
+     */
+    internal fun parseSearchLatestShelf(rawJson: String): List<StreamInfoItem> {
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val sections = json.optJSONObject("contents")
+            ?.optJSONObject("twoColumnSearchResultsRenderer")
+            ?.optJSONObject("primaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+
+        val out = mutableListOf<StreamInfoItem>()
+        val seenIds = mutableSetOf<String>()
+        for (s in 0 until sections.length()) {
+            val items = sections.optJSONObject(s)
+                ?.optJSONObject("itemSectionRenderer")
+                ?.optJSONArray("contents") ?: continue
+            var matchedChannelId: String? = null
+            for (i in 0 until items.length()) {
+                val entry = items.optJSONObject(i) ?: continue
+                entry.optJSONObject("channelRenderer")?.let { ch ->
+                    if (matchedChannelId == null) {
+                        matchedChannelId = ch.optString("channelId").takeIf { it.startsWith("UC") }
+                    }
+                }
+                val shelf = entry.optJSONObject("shelfRenderer") ?: continue
+                val shelfTitle = text(shelf.optJSONObject("title")).lowercase(Locale.ROOT)
+                val looksLikeLatestShelf = shelfTitle.startsWith("latest from ") || shelfTitle.startsWith("terbaru dari ")
+                if (matchedChannelId == null && !looksLikeLatestShelf) continue
+                val content = shelf.optJSONObject("content") ?: continue
+                val shelfItems = content.optJSONObject("verticalListRenderer")?.optJSONArray("items")
+                    ?: content.optJSONObject("horizontalListRenderer")?.optJSONArray("items")
+                    ?: content.optJSONObject("expandedShelfContentsRenderer")?.optJSONArray("items")
+                    ?: continue
+                val parsed = mutableListOf<StreamInfoItem>()
+                for (j in 0 until shelfItems.length()) {
+                    val child = shelfItems.optJSONObject(j) ?: continue
+                    val stream = child.optJSONObject("videoRenderer")?.let { parseVideoRenderer(it) }
+                        ?: child.optJSONObject("lockupViewModel")?.let { parseLockupViewModel(it) }
+                        ?: continue
+                    if (matchedChannelId != null && !looksLikeLatestShelf) {
+                        val itemChannelId = channelIdOf(stream.uploaderUrl)
+                        if (itemChannelId != null && itemChannelId != matchedChannelId) continue
+                    }
+                    if (seenIds.add(videoKey(stream.url))) parsed.add(stream)
+                }
+                if (parsed.isNotEmpty()) {
+                    out.addAll(parsed)
+                    if (matchedChannelId != null) return out
+                }
+            }
+        }
+        return out
     }
 
     suspend fun fetchChannelHomeShelves(channelId: String, homeTabParams: String): List<ChannelHomeShelf> = withContext(Dispatchers.IO) {
@@ -960,13 +1323,25 @@ internal object HomeFeed {
             val publishedText = text(pr.optJSONObject("publishedTimeText"))
             val postText = text(pr.optJSONObject("contentText"))
             val voteCount = text(pr.optJSONObject("voteCount")).ifBlank { null }
-            val replyCount = text(
-                pr.optJSONObject("actionButtons")
-                    ?.optJSONObject("commentActionButtonsRenderer")
-                    ?.optJSONObject("replyButton")
-                    ?.optJSONObject("buttonRenderer")
-                    ?.optJSONObject("text")
-            ).ifBlank { null }
+            val replyButton = pr.optJSONObject("actionButtons")
+                ?.optJSONObject("commentActionButtonsRenderer")
+                ?.optJSONObject("replyButton")
+                ?.optJSONObject("buttonRenderer")
+            val replyCount = text(replyButton?.optJSONObject("text")).ifBlank { null }
+            // Signed-out, endpoint FEpost_detail bisa terbungkus signInEndpoint.nextEndpoint.
+            fun postDetailParams(node: Any?): String? {
+                when (node) {
+                    is JSONArray -> for (i in 0 until node.length()) postDetailParams(node.opt(i))?.let { return it }
+                    is JSONObject -> {
+                        node.optJSONObject("browseEndpoint")
+                            ?.takeIf { it.optString("browseId") == "FEpost_detail" }
+                            ?.optString("params")?.takeIf { it.isNotBlank() }
+                            ?.let { return it }
+                        for (k in node.keys()) postDetailParams(node.opt(k))?.let { return it }
+                    }
+                }
+                return null
+            }
 
             val images = mutableListOf<String>()
             var attachedVideo: StreamInfoItem? = null
@@ -1003,7 +1378,8 @@ internal object HomeFeed {
                     attachedVideo = attachedVideo,
                     pollChoices = pollChoices,
                     voteCountText = voteCount,
-                    replyCountText = replyCount
+                    replyCountText = replyCount,
+                    commentsParams = postDetailParams(replyButton?.optJSONObject("navigationEndpoint"))
                 )
             )
         }
@@ -1022,6 +1398,7 @@ internal object HomeFeed {
                     val directPost = threadPost?.optJSONObject("backstagePostRenderer")
                         ?: threadPost?.optJSONObject("sharedPostRenderer")?.optJSONObject("originalPost")?.optJSONObject("backstagePostRenderer")
                         ?: node.optJSONObject("backstagePostRenderer")
+                        ?: node.optJSONObject("postRenderer")
                     if (directPost != null) {
                         addPost(directPost)
                         return
@@ -1033,7 +1410,8 @@ internal object HomeFeed {
             }
         }
 
-        val contRoots = continuationItems(json)
+        // Continuation tab Posts datang lewat onResponseReceivedEndpoints, bukan onResponseReceivedActions.
+        val contRoots = continuationItems(json) ?: json.optJSONArray("onResponseReceivedEndpoints")
         if (contRoots != null) {
             visitPosts(contRoots)
         } else {
@@ -1069,8 +1447,122 @@ internal object HomeFeed {
             clean.startsWith("UC") -> body.put("browseId", clean).put("params", "EgVwb3N0c_IGBAoCBgA%3D")
             else -> return@withContext ChannelPostsPage(emptyList(), null)
         }
-        val response = publicOrAccountRequest("browse", body)
-        parseChannelPostsPage(response, fallbackAuthor, fallbackAvatar)
+        var page = parseChannelPostsPage(publicOrAccountRequest("browse", body), fallbackAuthor, fallbackAvatar)
+        // Beberapa channel (mis. @deanDEANKT) dikirim beberapa halaman continuation kosong sebelum post pertama;
+        // ikuti token itu agar tab Posts tidak berhenti di halaman kosong.
+        var emptyHops = 0
+        while (page.posts.isEmpty() && emptyHops < 10) {
+            val token = page.nextToken?.takeIf { it.isNotBlank() } ?: break
+            page = parseChannelPostsPage(
+                publicOrAccountRequest("browse", JSONObject().put("continuation", token)),
+                fallbackAuthor,
+                fallbackAvatar
+            )
+            emptyHops++
+        }
+        page
+    }
+
+    /**
+     * Komentar post: halaman pertama lewat browse FEpost_detail ([ChannelPost.commentsParams]) lalu continuation
+     * di section "comment-item-section"; halaman berikutnya dan balasan cukup lewat [continuation].
+     */
+    suspend fun fetchPostComments(postParams: String?, continuation: String? = null): PostCommentsPage = withContext(Dispatchers.IO) {
+        val token = continuation ?: run {
+            val params = postParams ?: return@withContext PostCommentsPage(emptyList())
+            val detail = publicOrAccountRequest("browse", JSONObject().put("browseId", "FEpost_detail").put("params", params))
+            fun commentSection(node: Any?): JSONObject? {
+                when (node) {
+                    is JSONArray -> for (i in 0 until node.length()) commentSection(node.opt(i))?.let { return it }
+                    is JSONObject -> {
+                        node.optJSONObject("itemSectionRenderer")
+                            ?.takeIf { it.optString("sectionIdentifier") == "comment-item-section" }
+                            ?.let { return it }
+                        for (k in node.keys()) commentSection(node.opt(k))?.let { return it }
+                    }
+                }
+                return null
+            }
+            findContinuationToken(commentSection(detail)) ?: return@withContext PostCommentsPage(emptyList())
+        }
+        parsePostComments(publicOrAccountRequest("browse", JSONObject().put("continuation", token)))
+    }
+
+    private fun parsePostComments(json: JSONObject): PostCommentsPage {
+        val entities = HashMap<String, JSONObject>()
+        val mutations = json.optJSONObject("frameworkUpdates")?.optJSONObject("entityBatchUpdate")?.optJSONArray("mutations")
+        for (i in 0 until (mutations?.length() ?: 0)) {
+            val mutation = mutations?.optJSONObject(i) ?: continue
+            val payload = mutation.optJSONObject("payload")?.optJSONObject("commentEntityPayload") ?: continue
+            entities[payload.optString("key").ifBlank { mutation.optString("entityKey") }] = payload
+        }
+        val comments = mutableListOf<PostComment>()
+        val sorts = mutableListOf<PostCommentSort>()
+        var countText: String? = null
+        var nextToken: String? = null
+
+        fun addComment(viewModel: JSONObject?, repliesToken: String?) {
+            val payload = entities[viewModel?.optString("commentKey").orEmpty()] ?: return
+            val props = payload.optJSONObject("properties")
+            val author = payload.optJSONObject("author")
+            val toolbar = payload.optJSONObject("toolbar")
+            comments.add(
+                PostComment(
+                    id = props?.optString("commentId").orEmpty().ifBlank { viewModel?.optString("commentId").orEmpty() },
+                    author = author?.optString("displayName").orEmpty(),
+                    avatarUrl = absoluteUrl(author?.optString("avatarThumbnailUrl")),
+                    publishedText = props?.optString("publishedTime").orEmpty(),
+                    text = props?.optJSONObject("content")?.optString("content").orEmpty(),
+                    likeCountText = toolbar?.optString("likeCountNotliked")?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+                    replyCountText = toolbar?.optString("replyCount")?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+                    repliesToken = repliesToken,
+                    isCreator = author?.optBoolean("isCreator") == true,
+                    isVerified = author?.optBoolean("isVerified") == true
+                )
+            )
+        }
+
+        val endpoints = json.optJSONArray("onResponseReceivedEndpoints") ?: json.optJSONArray("onResponseReceivedActions")
+        for (e in 0 until (endpoints?.length() ?: 0)) {
+            val endpoint = endpoints?.optJSONObject(e) ?: continue
+            val items = endpoint.optJSONObject("reloadContinuationItemsCommand")?.optJSONArray("continuationItems")
+                ?: endpoint.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+                ?: continue
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                item.optJSONObject("commentsHeaderRenderer")?.let { header ->
+                    countText = text(header.optJSONObject("countText")).ifBlank { null }
+                    val menu = header.optJSONObject("sortMenu")?.optJSONObject("sortFilterSubMenuRenderer")?.optJSONArray("subMenuItems")
+                    for (s in 0 until (menu?.length() ?: 0)) {
+                        val option = menu?.optJSONObject(s) ?: continue
+                        val token = option.optJSONObject("serviceEndpoint")?.optJSONObject("continuationCommand")
+                            ?.optString("token")?.ifBlank { null } ?: continue
+                        sorts.add(
+                            PostCommentSort(
+                                title = option.optString("title"),
+                                subtitle = option.optString("subtitle").ifBlank { null },
+                                token = token,
+                                selected = option.optBoolean("selected")
+                            )
+                        )
+                    }
+                }
+                item.optJSONObject("commentThreadRenderer")?.let { thread ->
+                    addComment(
+                        thread.optJSONObject("commentViewModel")?.optJSONObject("commentViewModel"),
+                        findContinuationToken(thread.optJSONObject("replies"))
+                    )
+                }
+                item.optJSONObject("commentViewModel")?.let { addComment(it, null) }
+                item.optJSONObject("continuationItemRenderer")?.let { cont ->
+                    // Halaman komentar memakai continuationEndpoint; "Show more replies" memakai tombol.
+                    nextToken = (cont.optJSONObject("continuationEndpoint")
+                        ?: cont.optJSONObject("button")?.optJSONObject("buttonRenderer")?.optJSONObject("command"))
+                        ?.optJSONObject("continuationCommand")?.optString("token")?.ifBlank { null }
+                }
+            }
+        }
+        return PostCommentsPage(comments, countText, nextToken, sorts)
     }
 
     suspend fun searchInChannel(channelId: String, query: String, searchParams: String? = null): List<InfoItem> = withContext(Dispatchers.IO) {
@@ -1567,10 +2059,10 @@ internal object HomeFeed {
             channelIdByUrl.put(channelUrl, browseChannelId)
         }
 
-        val durationSec = parseDuration(videoRenderer.optJSONObject("lengthText")?.optString("simpleText").orEmpty())
-        val viewsStr = videoRenderer.optJSONObject("shortViewCountText")?.optString("simpleText")
-            ?: videoRenderer.optJSONObject("viewCountText")?.optString("simpleText").orEmpty()
-        val uploadDate = videoRenderer.optJSONObject("publishedTimeText")?.optString("simpleText").orEmpty()
+        val durationSec = parseDuration(text(videoRenderer.optJSONObject("lengthText")))
+        val viewsStr = text(videoRenderer.optJSONObject("shortViewCountText"))
+            .ifBlank { text(videoRenderer.optJSONObject("viewCountText")) }
+        val uploadDate = text(videoRenderer.optJSONObject("publishedTimeText"))
         val thumbUrl = pickThumbnailUrl(videoRenderer.optJSONObject("thumbnail")?.optJSONArray("thumbnails"), 720)
             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
         val avatarUrl = videoRenderer.optJSONObject("channelThumbnailSupportedRenderers")
@@ -1583,6 +2075,7 @@ internal object HomeFeed {
 
         var videoProgress = -1
         var hasLiveOverlay = false
+        var hasUpcomingOverlay = false
         val overlays = videoRenderer.optJSONArray("thumbnailOverlays")
         if (overlays != null) {
             for (i in 0 until overlays.length()) {
@@ -1595,8 +2088,11 @@ internal object HomeFeed {
                 if (timeStatus != null) {
                     val style = timeStatus.optString("style")
                     val label = text(timeStatus.optJSONObject("text"))
-                    if (style.contains("LIVE", ignoreCase = true) || label.equals("LIVE", ignoreCase = true)) {
-                        hasLiveOverlay = true
+                    when {
+                        style.equals("UPCOMING", ignoreCase = true) || label.equals("UPCOMING", ignoreCase = true) ->
+                            hasUpcomingOverlay = true
+                        style.contains("LIVE", ignoreCase = true) || label.equals("LIVE", ignoreCase = true) ->
+                            hasLiveOverlay = true
                     }
                 }
             }
@@ -1614,10 +2110,19 @@ internal object HomeFeed {
                 }
             }
         }
+        val upcomingEvent = videoRenderer.optJSONObject("upcomingEventData")
+        val scheduledStartSec = upcomingEvent?.optString("startTime")?.toLongOrNull() ?: 0L
+        val isUpcoming = hasUpcomingOverlay || upcomingEvent != null
+        val effectiveDate = uploadDate.ifBlank {
+            if (scheduledStartSec > 0L) {
+                val fmt = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                "Scheduled ${fmt.format(java.util.Date(scheduledStartSec * 1000L))}"
+            } else if (isUpcoming) "Scheduled" else ""
+        }
         val viewsLower = viewsStr.lowercase(Locale.ROOT)
         val isWatchingNow = (viewsLower.contains("watching") || viewsLower.contains("menonton")) &&
             uploadDate.isBlank() && durationSec == 0L
-        val isLive = durationSec == 0L && (hasLiveOverlay || hasLiveBadge || isWatchingNow)
+        val isLive = !isUpcoming && durationSec == 0L && (hasLiveOverlay || hasLiveBadge || isWatchingNow)
         val navEndpoint = videoRenderer.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")
         val navStartSeconds = navEndpoint?.optLong("startTimeSeconds", 0L) ?: 0L
         val calculatedSeconds = if (navStartSeconds > 0L) navStartSeconds else if (videoProgress in 1..98 && durationSec > 0L) {
@@ -1626,10 +2131,11 @@ internal object HomeFeed {
 
         val canonicalUrl = "$HOST/watch?v=$videoId"
         val meta = VideoMeta(
-            viewsText = if (isLive) "" else viewsStr,
-            publishedText = uploadDate,
-            watchingText = if (isLive) viewsStr else "",
+            viewsText = if (isLive || isUpcoming) "" else viewsStr,
+            publishedText = effectiveDate,
+            watchingText = if (isLive || isUpcoming) viewsStr else "",
             live = isLive,
+            upcoming = isUpcoming,
             progressPercent = videoProgress,
             resumePositionMs = calculatedSeconds * 1000L
         )
@@ -1639,13 +2145,13 @@ internal object HomeFeed {
             ServiceList.YouTube.serviceId,
             canonicalUrl,
             title,
-            if (isLive) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
+            if (isLive || isUpcoming) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
         ).apply {
             uploaderName = uploader
             uploaderUrl = channelUrl
-            duration = if (isLive) 0L else durationSec
+            duration = if (isLive || isUpcoming) 0L else durationSec
             viewCount = parseViews(viewsStr)
-            textualUploadDate = uploadDate
+            textualUploadDate = effectiveDate
             if (thumbUrl.isNotBlank()) thumbnails = listOf(Image(thumbUrl, 1280, 720, Image.ResolutionLevel.HIGH))
             if (!avatarUrl.isNullOrBlank()) uploaderAvatars = listOf(Image(avatarUrl, 88, 88, Image.ResolutionLevel.LOW))
         }
@@ -1746,14 +2252,18 @@ internal object HomeFeed {
                             }
                         }
                     }
-                    if (uploader.isBlank() && i == 0) {
-                        uploader = value.substringBefore(" · ").trim()
-                    }
-                    if (i == 0) continue
-
                     // Teks server mengikuti bahasa akun (mis. "40K views", "Streamed 2 days ago",
                     // "1.4K watching"), jadi klasifikasi memakai penanda yang sama di beberapa bahasa.
                     val lower = value.lowercase(Locale.ROOT)
+                    val isMetricPart = lower.contains("watching") || lower.contains("menonton") ||
+                        lower.contains("view") || lower.contains("ditonton") || lower.contains("tayang") ||
+                        lower.contains(" ago") || lower.contains("yang lalu") || lower.contains("streamed") ||
+                        lower.contains("ditayangkan") || lower.contains("premiered") || lower.contains("updated") ||
+                        lower.contains("upcoming") || lower.contains("scheduled") || lower.contains("dijadwalkan")
+                    if (i == 0 && !isMetricPart && (rows.length() > 1 || metadata.optJSONObject("image") != null)) {
+                        if (uploader.isBlank()) uploader = value.substringBefore(" · ").trim()
+                        continue
+                    }
                     when {
                         lower.contains("watching") || lower.contains("menonton") -> watchingText = value
                         lower.contains("view") || lower.contains("ditonton") || lower.contains("tayang") -> viewsText = value
@@ -1863,8 +2373,14 @@ internal object HomeFeed {
             ?: referencedVideoIds.firstOrNull()
             ?: return null
 
-        val isLive = hasLiveIndicator(contentImage, badgeText, watchingText, publishedText)
-        val durationSec = if (isLive) 0L else parseDuration(badgeText.orEmpty())
+        val lowerBadge = badgeText.orEmpty().lowercase(Locale.ROOT)
+        val lowerPub = publishedText.lowercase(Locale.ROOT)
+        val lowerWatch = watchingText.lowercase(Locale.ROOT)
+        val isUpcomingLockup = lowerBadge.contains("upcoming") ||
+            lowerPub.contains("upcoming") || lowerPub.contains("scheduled") || lowerPub.contains("dijadwalkan") || lowerPub.contains("premiere") ||
+            lowerWatch.contains("waiting") || lowerWatch.contains("menunggu")
+        val isLive = !isUpcomingLockup && hasLiveIndicator(contentImage, badgeText, watchingText, publishedText)
+        val durationSec = if (isLive || isUpcomingLockup) 0L else parseDuration(badgeText.orEmpty())
         val rememberedPlaylist = WatchHistory.playlistRefForVideoId(videoId)
         val resolvedPlaylistId = playlistId ?: rememberedPlaylist?.playlistId
         val resolvedPlaylistTitle = rememberedPlaylist?.playlistTitle
@@ -1876,7 +2392,7 @@ internal object HomeFeed {
             ServiceList.YouTube.serviceId,
             itemUrl,
             title,
-            if (isLive) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
+            if (isLive || isUpcomingLockup) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
         ).apply {
             uploaderName = uploader
             uploaderUrl = channelUrl
@@ -1897,6 +2413,7 @@ internal object HomeFeed {
             membersOnly = membersOnly,
             verified = verified,
             live = isLive,
+            upcoming = isUpcomingLockup,
             progressPercent = progress,
             resumePositionMs = calculatedSeconds * 1000L,
             playlistId = resolvedPlaylistId,

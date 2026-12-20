@@ -1,5 +1,6 @@
 package id.flufclip.player
 
+import android.app.ActivityManager
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -10,12 +11,17 @@ import java.util.concurrent.TimeUnit
 
 class FlufApp : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val memory = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(memory)
+        val lowRam = manager.isLowRamDevice || memory.totalMem in 1L..(4L shl 30)
         return ImageLoader.Builder(this)
             .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.30)
-                    .strongReferencesEnabled(true)
-                    .build()
+                val cache = MemoryCache.Builder(this)
+                // The large playback heap should not set the thumbnail cache budget on low-RAM devices.
+                if (lowRam) cache.maxSizeBytes(8 * 1024 * 1024)
+                else cache.maxSizePercent(0.30)
+                cache.strongReferencesEnabled(true).build()
             }
             .diskCache {
                 DiskCache.Builder()
@@ -30,7 +36,7 @@ class FlufApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .respectCacheHeaders(false)
-            .crossfade(150)
+            .crossfade(if (lowRam) 0 else 150)
             .build()
     }
 }

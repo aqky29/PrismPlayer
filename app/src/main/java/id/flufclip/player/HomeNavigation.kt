@@ -216,8 +216,10 @@ internal fun Modifier.bottomNavAutoHide(state: BottomNavAutoHideState): Modifier
     visible: Boolean = true,
     docked: Boolean = false,
 ) {
-    val isMobile = LocalConfiguration.current.screenWidthDp < 600
-    val effectiveVisible = if (docked || !isMobile) true else visible
+    val config = LocalConfiguration.current
+    val isTablet = config.smallestScreenWidthDp >= 600
+    val centerTabs = isTablet || config.screenWidthDp >= 600
+    val effectiveVisible = if (docked || isTablet) true else visible
     val hideProgressState = animateFloatAsState(
         targetValue = if (effectiveVisible) 0f else 1f,
         animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
@@ -230,22 +232,29 @@ internal fun Modifier.bottomNavAutoHide(state: BottomNavAutoHideState): Modifier
         if (idx >= 0) idx else 0
     }
     val density = LocalDensity.current
-    val slideDistancePx = with(density) { 72.dp.toPx() }
+    var barHeightPx by remember { mutableIntStateOf(with(density) { 80.dp.roundToPx() }) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (!docked) Modifier.navigationBarsPadding() else Modifier)
-            .offset { IntOffset(0, (hideProgressState.value * slideDistancePx).roundToInt()) }
+            .onSizeChanged { if (it.height > 0) barHeightPx = it.height }
+            .offset { IntOffset(0, (hideProgressState.value * barHeightPx).roundToInt()) }
             .graphicsLayer { alpha = (1f - hideProgressState.value).coerceIn(0f, 1f) }
             .background(Background)
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
     ) {
         HorizontalDivider(thickness = 1.dp, color = Color(0xFF272727))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal)
+                )
                 .height(56.dp)
                 .selectableGroup(),
+            horizontalArrangement = if (centerTabs) Arrangement.Center else Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically
         ) {
             tabs.forEachIndexed { index, tabKey ->
@@ -257,8 +266,7 @@ internal fun Modifier.bottomNavAutoHide(state: BottomNavAutoHideState): Modifier
                     else -> "You"
                 }
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
+                    modifier = (if (centerTabs) Modifier.widthIn(min = 96.dp).padding(horizontal = 12.dp) else Modifier.weight(1f))
                         .fillMaxHeight()
                         .selectable(
                             selected = isSelected,

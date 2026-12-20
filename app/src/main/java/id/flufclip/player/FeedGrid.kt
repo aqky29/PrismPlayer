@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
@@ -44,17 +45,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefreshIndicator
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -64,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
@@ -80,6 +87,43 @@ internal fun shouldShowCenteredSearchLoader(isSearchResults: Boolean, loading: B
 
 internal fun shouldShowFeedPullRefreshIndicator(isFeed: Boolean, loading: Boolean, pullRefreshing: Boolean): Boolean =
     isFeed && loading && pullRefreshing
+
+/**
+ * Menyejajarkan item full-span (seperti rak Shorts) ke batas kelipatan [columns] pada grid multi-kolom.
+ * Bila item full-span muncul saat baris sebelumnya belum penuh, video berikutnya ditarik ke depan
+ * untuk menutup kolom kosong; urutan relatif antar-video dan antar-rak tetap terjaga.
+ */
+internal fun <T> alignFullSpanEntries(
+    entries: List<T>,
+    columns: Int,
+    isFullSpan: (T) -> Boolean,
+): List<T> {
+    if (columns <= 1 || entries.isEmpty()) return entries
+    val result = ArrayList<T>(entries.size)
+    val deferred = ArrayDeque<T>()
+    var col = 0
+    for (entry in entries) {
+        if (isFullSpan(entry)) {
+            if (col == 0) {
+                result.add(entry)
+            } else {
+                deferred.addLast(entry)
+            }
+        } else {
+            result.add(entry)
+            col = (col + 1) % columns
+            if (col == 0 && deferred.isNotEmpty()) {
+                while (deferred.isNotEmpty()) {
+                    result.add(deferred.removeFirst())
+                }
+            }
+        }
+    }
+    while (deferred.isNotEmpty()) {
+        result.add(deferred.removeFirst())
+    }
+    return result
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,6 +146,7 @@ internal fun ColumnScope.FeedGrid(
     onSubscribeChannel: (channelId: String, subscribe: Boolean, videoIdHint: String?) -> Unit,
     onNotificationPreference: (channelId: String, pref: NotificationPreference) -> Unit,
     onLoadChannelTab: (tab: String) -> Unit,
+    onSelectChannelSort: (ChannelSortOrder) -> Unit = {},
     onSearch: (query: String, filter: String) -> Unit,
     onOpenChannel: (url: String) -> Unit,
     onOpenPlaylist: (url: String) -> Unit,
@@ -114,10 +159,15 @@ internal fun ColumnScope.FeedGrid(
     onClearChannelSearch: (() -> Unit)? = null,
     onInlineCandidateChanged: ((StreamInfoItem?) -> Unit)? = null,
     inlineOverlayFor: ((StreamInfoItem) -> (@Composable BoxScope.() -> Unit)?)? = null,
+    homeCardActions: HomeCardActions? = null,
+    onPlayNextInQueue: ((StreamInfoItem) -> Unit)? = null,
+    onPlayLastInQueue: ((StreamInfoItem) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val page = browse.channel
+    val pendingChannel = browse.pendingChannel
     val currentPlaylist = browse.playlist
+    val isPendingChannel = currentPlaylist == null && page == null && pendingChannel != null
     val filteredHome = remember(home, hidden.videos, hidden.channels) {
         home.filter { it.url !in hidden.videos && it.uploaderUrl.orEmpty() !in hidden.channels }
     }
@@ -125,6 +175,7 @@ internal fun ColumnScope.FeedGrid(
         currentPlaylist,
         browse.playlistItems,
         page,
+        isPendingChannel,
         browse.channelItems,
         browse.channelTab,
         browse.channelSort,
@@ -140,12 +191,13 @@ internal fun ColumnScope.FeedGrid(
     ) {
         when {
             currentPlaylist != null -> browse.playlistItems
+            isPendingChannel -> emptyList()
             page != null && browse.channelSearchSubmitted.isNotBlank() -> browse.channelSearchResults
             page != null -> {
                 val raw = browse.channelItems
                 when (browse.channelTab) {
                     ChannelTabs.VIDEOS, ChannelTabs.LIVESTREAMS, ChannelTabs.SHORTS -> {
-                        val filtered = when (browse.channelAccessFilter) {
+                        when (browse.channelAccessFilter) {
                             ChannelAccessFilter.ALL -> raw
                             ChannelAccessFilter.MEMBERS_ONLY -> raw.filter { item ->
                                 item is StreamInfoItem && page.isMemberVideo(item)
@@ -153,11 +205,6 @@ internal fun ColumnScope.FeedGrid(
                             ChannelAccessFilter.PUBLIC -> raw.filter { item ->
                                 item !is StreamInfoItem || !page.isMemberVideo(item)
                             }
-                        }
-                        when (browse.channelSort) {
-                            ChannelSortOrder.LATEST -> filtered
-                            ChannelSortOrder.POPULAR -> filtered.sortedByDescending { (it as? StreamInfoItem)?.viewCount ?: -1L }
-                            ChannelSortOrder.OLDEST -> filtered.asReversed()
                         }
                     }
                     ChannelTabs.PLAYLISTS -> when (browse.playlistSort) {
@@ -182,11 +229,19 @@ internal fun ColumnScope.FeedGrid(
             "feed:$identity:$occurrence"
         }
     }
-    val isFeed = currentPlaylist == null && page == null && !searchState.mode
-    val isSearchResults = searchState.mode && page == null && currentPlaylist == null
+    val isFeed = currentPlaylist == null && page == null && pendingChannel == null && !searchState.mode
+    val isSearchResults = searchState.mode && page == null && pendingChannel == null && currentPlaylist == null
     val inlineSearchEligible = isSearchResults && isInlineSearchFilter(searchState.filter)
+    val isWideScreen = screenWidth >= 600.dp
+    val homeColumns = when {
+        screenWidth >= 1600.dp -> 4
+        screenWidth >= 900.dp -> 3
+        screenWidth >= 600.dp -> 2
+        else -> 1
+    }
     val visibleFeedEntries: List<HomeEntry> = remember(
         isFeed,
+        homeColumns,
         feedState.category,
         feedState.homeChipTitle,
         feedState.homeEntries,
@@ -207,7 +262,7 @@ internal fun ColumnScope.FeedGrid(
                 val fallbackVideos = if (isMainHome) filteredHome else feedState.categoryItems.filterIsInstance<StreamInfoItem>()
                 fallbackVideos.map { HomeEntry.Video(it) }
             }
-            resolved.mapNotNull { entry ->
+            val filtered = resolved.mapNotNull { entry ->
                 when (entry) {
                     is HomeEntry.Video -> {
                         val v = entry.item
@@ -222,9 +277,10 @@ internal fun ColumnScope.FeedGrid(
                     }
                 }
             }
+            alignFullSpanEntries(filtered, homeColumns) { it is HomeEntry.ShortsShelf }
         }
     }
-    if (page == null && (!isFeed || visibleFeedEntries.isNotEmpty())) {
+    if (page == null && !isPendingChannel && (!isFeed || visibleFeedEntries.isNotEmpty())) {
         error?.let { message ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, color = ErrorText, modifier = Modifier.weight(1f))
@@ -300,6 +356,7 @@ internal fun ColumnScope.FeedGrid(
         browse.channelPostsNextToken,
         visibleItems.size,
         browse.next,
+        browse.channelContinuationToken,
         browse.loading,
         browse.error
     ) {
@@ -311,7 +368,7 @@ internal fun ColumnScope.FeedGrid(
         val isListPaging = (page != null || currentPlaylist != null) &&
             browse.channelTab != VideoRepository.TAB_HOME &&
             browse.channelTab != VideoRepository.TAB_POSTS &&
-            browse.next != null &&
+            (browse.next != null || browse.channelContinuationToken != null) &&
             visibleItems.isNotEmpty()
         if (isPostsPaging || isListPaging) {
             val total = if (isPostsPaging) browse.channelPosts.size else visibleItems.size
@@ -323,36 +380,44 @@ internal fun ColumnScope.FeedGrid(
         }
     }
     val refreshState = rememberPullToRefreshState()
-    val refreshingFeed = shouldShowFeedPullRefreshIndicator(isFeed, loading, feedState.pullRefreshing)
+    val loadingRefresh = shouldShowFeedPullRefreshIndicator(isFeed, loading, feedState.pullRefreshing)
+    // Indikator langsung berputar saat dilepas dan selalu disembunyikan lagi, walau muat ulang ditolak atau selesai instan;
+    // pullToRefresh menahan indikator di ambang sampai isRefreshing pernah true lalu false.
+    var refreshingFeed by remember { mutableStateOf(false) }
+    LaunchedEffect(refreshingFeed, loadingRefresh) {
+        if (loadingRefresh) {
+            refreshingFeed = true
+        } else if (refreshingFeed) {
+            delay(600L)
+            refreshingFeed = false
+        }
+    }
     val refreshModifier = if (isFeed) Modifier.pullToRefresh(
         isRefreshing = refreshingFeed,
         state = refreshState,
         enabled = pullToRefreshEnabled,
-        onRefresh = { if (feedState.category == feedState.homeChipTitle) onLoadHome(true) else onSelectCategory(feedState.category, true) }
+        onRefresh = {
+            refreshingFeed = true
+            if (feedState.category == feedState.homeChipTitle) onLoadHome(true) else onSelectCategory(feedState.category, true)
+        }
     ) else Modifier
     val isHomeFeed = isFeed
-    val isChannelView = isActiveChannelBrowse(page, currentPlaylist)
-    val isChannelSearchView = isChannelView && browse.channelSearchSubmitted.isNotBlank()
-    val isChannelHome = isChannelView && !isChannelSearchView && browse.channelTab == VideoRepository.TAB_HOME
-    val isChannelPosts = isChannelView && !isChannelSearchView && browse.channelTab == VideoRepository.TAB_POSTS
-    val isChannelShorts = isChannelView && !isChannelSearchView && browse.channelTab == ChannelTabs.SHORTS
-    val isWideScreen = screenWidth >= 600.dp
-    val homeColumns = when {
-        screenWidth >= 1600.dp -> 4
-        screenWidth >= 900.dp -> 3
-        screenWidth >= 600.dp -> 2
-        else -> 1
-    }
+    val isChannelView = isActiveChannelBrowse(page, currentPlaylist) || isPendingChannel
+    val isChannelSearchView = isChannelView && !isPendingChannel && browse.channelSearchSubmitted.isNotBlank()
+    val isChannelHome = isChannelView && !isPendingChannel && !isChannelSearchView && browse.channelTab == VideoRepository.TAB_HOME
+    val isChannelPosts = isChannelView && !isPendingChannel && !isChannelSearchView && browse.channelTab == VideoRepository.TAB_POSTS
+    val isChannelShorts = isChannelView && !isPendingChannel && !isChannelSearchView && browse.channelTab == ChannelTabs.SHORTS
     val shortColumns = when {
         screenWidth >= 1200.dp -> 5
         screenWidth >= 600.dp -> 4
         else -> 3
     }
 
+    val navBottom = navBarBottomPadding()
     val feedContentPadding = when {
-        (isHomeFeed || isSearchResults) && !isWideScreen -> PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 16.dp)
-        isChannelView && !isWideScreen -> PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 20.dp)
-        else -> PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 20.dp)
+        (isHomeFeed || isSearchResults) && !isWideScreen -> PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 73.dp + navBottom)
+        isChannelView && !isWideScreen -> PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 77.dp + navBottom)
+        else -> PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 77.dp + navBottom)
     }
     val feedHorizontalSpacing = when {
         (isHomeFeed || isSearchResults) && !isWideScreen -> 0.dp
@@ -375,10 +440,33 @@ internal fun ColumnScope.FeedGrid(
             !searchState.searchSuggestion.isNullOrBlank()
     )
 
+    val showChannelLoading = isPendingChannel || (
+        isChannelView && (
+            (isChannelSearchView && browse.channelSearchLoading && visibleItems.isEmpty()) ||
+                (!isChannelSearchView && loading && when (browse.channelTab) {
+                    VideoRepository.TAB_HOME -> browse.channelHomeShelves.isEmpty()
+                    VideoRepository.TAB_POSTS -> browse.channelPosts.isEmpty()
+                    else -> visibleItems.isEmpty()
+                })
+            )
+        )
+    val (skeletonPrimary, skeletonSecondary) = if (showChannelLoading) {
+        rememberChannelSkeletonColors()
+    } else {
+        Surface to SurfaceElevated
+    }
+
+    // Halaman About channel (ketuk deskripsi/link di header) menutupi grid; tertutup lagi saat pindah channel.
+    var aboutOpen by remember(page?.info?.id) { mutableStateOf(false) }
+
+    // Feed ikut tertarik saat pull-to-refresh lalu kembali halus ketika indikator disembunyikan.
+    val pullOffsetPx = with(LocalDensity.current) { 56.dp.toPx() }
     Box(Modifier.weight(1f).fillMaxWidth().then(refreshModifier).then(modifier)) {
         LazyVerticalGrid(
             state = gridState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(
+                if (isFeed) Modifier.graphicsLayer { translationY = refreshState.distanceFraction.coerceIn(0f, 1f) * pullOffsetPx } else Modifier
+            ),
             columns = when {
                 isChannelShorts -> GridCells.Fixed(shortColumns)
                 isSearchResults -> GridCells.Fixed(1)
@@ -389,12 +477,20 @@ internal fun ColumnScope.FeedGrid(
             horizontalArrangement = Arrangement.spacedBy(feedHorizontalSpacing),
             verticalArrangement = Arrangement.spacedBy(feedVerticalSpacing)
         ) {
-            if (currentPlaylist != null || page != null || showSearchHeader) {
+            if (currentPlaylist != null || page != null || isPendingChannel || showSearchHeader) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     if (currentPlaylist != null) {
                         Column {
                             Text(currentPlaylist.name, color = TextPrimary, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Text("Playlist · ${browse.playlistItems.size} videos loaded", color = TextSecondary, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    } else if (isPendingChannel) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = if (isWideScreen) 0.dp else 16.dp)) {
+                            ChannelHeaderSkeleton(
+                                pending = pendingChannel,
+                                primaryColor = skeletonPrimary,
+                                secondaryColor = skeletonSecondary,
+                            )
                         }
                     } else if (page != null && isChannelSearchView) {
                         Row(
@@ -431,9 +527,10 @@ internal fun ColumnScope.FeedGrid(
                                 subscribedChannels = subscribedChannels,
                                 onSubscribe = { onSubscribeChannel(page.info.id, it, null) },
                                 onNotificationPreference = { pref -> onNotificationPreference(page.info.id, pref) },
-                                onSelectSort = { browse.channelSort = it },
+                                onSelectSort = onSelectChannelSort,
                                 onSelectAccessFilter = { browse.channelAccessFilter = it },
                                 onSelectPlaylistSort = { browse.playlistSort = it },
+                                onOpenAbout = { aboutOpen = true },
                                 onTab = { onLoadChannelTab(it) }
                             )
                         }
@@ -509,23 +606,28 @@ internal fun ColumnScope.FeedGrid(
                     }
                 }
             }
-            val showChannelLoading = isChannelView && (
-                (isChannelSearchView && browse.channelSearchLoading && visibleItems.isEmpty()) ||
-                    (!isChannelSearchView && loading && when (browse.channelTab) {
-                        VideoRepository.TAB_HOME -> browse.channelHomeShelves.isEmpty()
-                        VideoRepository.TAB_POSTS -> browse.channelPosts.isEmpty()
-                        else -> visibleItems.isEmpty()
-                    })
-                )
             if (showChannelLoading) {
-                items(if (isChannelShorts) 6 else 4) {
+                if (isPendingChannel) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            Modifier
+                                .padding(horizontal = if (isWideScreen) 0.dp else 16.dp)
+                                .padding(top = 2.dp)
+                                .width(116.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(skeletonPrimary)
+                        )
+                    }
+                }
+                items(if (isChannelShorts) 6 else if (isWideScreen) (homeColumns * 2).coerceAtLeast(4) else 5) {
                     if (isChannelShorts) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(9f / 16f)
                                 .clip(if (isWideScreen) RoundedCornerShape(12.dp) else androidx.compose.ui.graphics.RectangleShape)
-                                .background(Surface)
+                                .background(skeletonPrimary)
                         )
                     } else if (!isWideScreen) {
                         Row(
@@ -539,22 +641,29 @@ internal fun ColumnScope.FeedGrid(
                                     .width(160.dp)
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Surface)
+                                    .background(skeletonPrimary)
                             )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Box(
                                     Modifier
-                                        .fillMaxWidth(0.9f)
+                                        .fillMaxWidth(0.92f)
                                         .height(14.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(Surface)
+                                        .background(skeletonPrimary)
                                 )
                                 Box(
                                     Modifier
-                                        .fillMaxWidth(0.55f)
-                                        .height(12.dp)
+                                        .fillMaxWidth(0.72f)
+                                        .height(14.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(SurfaceElevated)
+                                        .background(skeletonPrimary)
+                                )
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(0.48f)
+                                        .height(11.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(skeletonSecondary)
                                 )
                             }
                         }
@@ -565,21 +674,21 @@ internal fun ColumnScope.FeedGrid(
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Surface)
+                                    .background(skeletonPrimary)
                             )
                             Box(
                                 Modifier
-                                    .fillMaxWidth(0.82f)
+                                    .fillMaxWidth(0.86f)
                                     .height(14.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(Surface)
+                                    .background(skeletonPrimary)
                             )
                             Box(
                                 Modifier
                                     .fillMaxWidth(0.48f)
                                     .height(12.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(SurfaceElevated)
+                                    .background(skeletonSecondary)
                             )
                         }
                     }
@@ -643,43 +752,64 @@ internal fun ColumnScope.FeedGrid(
                         }
                     }
                 ) { index ->
-                    when (val entry = visibleFeedEntries[index]) {
-                        is HomeEntry.ShortsShelf -> {
-                            HomeShortsShelfSection(
-                                title = entry.title,
-                                items = entry.items,
-                                screenWidth = screenWidth,
-                                onOpen = { cardIdx -> onOpenShorts?.invoke(entry.items, cardIdx) },
-                                onHideCard = { card -> hidden.hideVideo("https://www.youtube.com/shorts/${card.videoId}") },
-                                onHideShelf = {
-                                    entry.items.forEach { card ->
-                                        hidden.hideVideo("https://www.youtube.com/shorts/${card.videoId}")
-                                    }
-                                },
-                                onSaveCard = onSaveShort
-                            )
-                        }
-                        is HomeEntry.Video -> {
-                            val item = entry.item
-                            VideoCard(
-                                item = item,
-                                isMembership = false,
-                                showChannel = true,
-                                roundedThumbnail = isWideScreen,
-                                bottomPadding = if (!isWideScreen) 18.dp else 0.dp,
-                                inlineOverlay = inlineOverlayFor?.invoke(item),
-                                onNotInterested = if (feedState.category == feedState.homeChipTitle) {
-                                    { hidden.hideVideo(item.url) }
-                                } else null,
-                                onHideChannel = if (feedState.category == feedState.homeChipTitle && !item.uploaderUrl.isNullOrBlank()) {
-                                    { hidden.hideChannel(item.uploaderUrl) }
-                                } else null,
-                                onChannel = { onOpenChannel(it) }
-                            ) { onOpenVideo(item) }
+                    // Saat feed diganti hasil refresh, kartu lama memudar dan kartu baru masuk tanpa lompatan;
+                    // placement dimatikan supaya kartu yang tetap ada tidak terlihat meluncur ke posisi barunya.
+                    Box(Modifier.animateItem(placementSpec = null)) {
+                        when (val entry = visibleFeedEntries[index]) {
+                            is HomeEntry.ShortsShelf -> {
+                                HomeShortsShelfSection(
+                                    title = entry.title,
+                                    items = entry.items,
+                                    screenWidth = screenWidth,
+                                    onOpen = { cardIdx -> onOpenShorts?.invoke(entry.items, cardIdx) },
+                                    onHideCard = { card -> hidden.hideVideo("https://www.youtube.com/shorts/${card.videoId}") },
+                                    onHideShelf = {
+                                        entry.items.forEach { card ->
+                                            hidden.hideVideo("https://www.youtube.com/shorts/${card.videoId}")
+                                        }
+                                    },
+                                    onSaveCard = onSaveShort
+                                )
+                            }
+                            is HomeEntry.Video -> {
+                                val item = entry.item
+                                val cardActions = homeCardActions?.takeIf { !isWideScreen && YouTubeAuth.isLoggedIn }
+                                val queueable = !item.isShortFormContent && HomeFeed.metaOf(item.url)?.isPlaylist != true
+                                VideoCard(
+                                    item = item,
+                                    modifier = if (cardActions != null) Modifier.padding(bottom = 16.dp) else Modifier,
+                                    isMembership = false,
+                                    showChannel = true,
+                                    roundedThumbnail = isWideScreen,
+                                    bottomPadding = if (cardActions != null) 0.dp else if (!isWideScreen) 18.dp else 0.dp,
+                                    homeActions = cardActions,
+                                    inlineOverlay = inlineOverlayFor?.invoke(item),
+                                    onNotInterested = if (feedState.category == feedState.homeChipTitle) {
+                                        { hidden.hideVideo(item.url) }
+                                    } else null,
+                                    onHideChannel = if (feedState.category == feedState.homeChipTitle && !item.uploaderUrl.isNullOrBlank()) {
+                                        { hidden.hideChannel(item.uploaderUrl) }
+                                    } else null,
+                                    onChannel = { onOpenChannel(it) },
+                                    onPlayNextInQueue = if (queueable && onPlayNextInQueue != null) { { onPlayNextInQueue(item) } } else null,
+                                    onPlayLastInQueue = if (queueable && onPlayLastInQueue != null) { { onPlayLastInQueue(item) } } else null,
+                                ) { onOpenVideo(item) }
+                            }
                         }
                     }
                 }
             } else if (isChannelHome) {
+                // YouTube menaruh shelf "Our members" paling atas di tab Home.
+                val membersUi = page?.membershipUi
+                if (membersUi != null && membersUi.ourMembersAvatars.isNotEmpty()) {
+                    item(key = "channel_home_our_members", span = { GridItemSpan(maxLineSpan) }) {
+                        ChannelOurMembersShelf(
+                            ui = membersUi,
+                            isWideScreen = isWideScreen,
+                            onOpenMembership = { onLoadChannelTab(VideoRepository.TAB_MEMBERSHIP) }
+                        )
+                    }
+                }
                 items(
                     count = browse.channelHomeShelves.size,
                     key = { index -> "channel_home_shelf_${index}_${browse.channelHomeShelves[index].title}" },
@@ -692,7 +822,11 @@ internal fun ColumnScope.FeedGrid(
                         onOpenVideo = onOpenVideo,
                         onOpenShorts = { cards, cardIdx -> onOpenShorts?.invoke(cards, cardIdx) },
                         onOpenPlaylist = onOpenPlaylist,
-                        onOpenTab = onLoadChannelTab
+                        onOpenTab = onLoadChannelTab,
+                        onOpenChannel = onOpenChannel,
+                        subscribedChannels = subscribedChannels,
+                        onSubscribeChannel = { channelId, sub -> onSubscribeChannel(channelId, sub, null) },
+                        onNotificationPreference = onNotificationPreference
                     )
                 }
             } else if (isChannelPosts) {
@@ -701,12 +835,17 @@ internal fun ColumnScope.FeedGrid(
                     key = { index -> "channel_post_${browse.channelPosts[index].postId}" },
                     span = { GridItemSpan(maxLineSpan) }
                 ) { index ->
-                    ChannelPostCard(
-                        post = browse.channelPosts[index],
-                        isWideScreen = isWideScreen,
-                        videoActions = channelVideoActions ?: ChannelVideoActions(),
-                        onOpenVideo = onOpenVideo
-                    )
+                    // SS YouTube tablet: post berada di kolom tengah selebar maksimal 840dp.
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        Box(Modifier.widthIn(max = 840.dp)) {
+                            ChannelPostCard(
+                                post = browse.channelPosts[index],
+                                isWideScreen = isWideScreen,
+                                videoActions = channelVideoActions ?: ChannelVideoActions(),
+                                onOpenVideo = onOpenVideo
+                            )
+                        }
+                    }
                 }
             } else items(visibleItems.size, key = { index -> itemKeys[index] }, contentType = { index -> visibleItems[index].infoType }) { index ->
                 val item = visibleItems[index]
@@ -715,20 +854,27 @@ internal fun ColumnScope.FeedGrid(
                         BoxWithConstraints(Modifier.widthIn(max = 1000.dp).fillMaxWidth()) {
                             val wideResult = maxWidth >= 600.dp
                             when (item) {
-                                is StreamInfoItem -> if (wideResult) {
-                                    SearchWideVideoCard(
-                                        item = item,
-                                        inlineOverlay = inlineOverlayFor?.invoke(item),
-                                        onChannel = { onOpenChannel(it) },
-                                    ) { onOpenVideo(item) }
-                                } else {
-                                    VideoCard(
-                                        item = item,
-                                        roundedThumbnail = false,
-                                        bottomPadding = 16.dp,
-                                        inlineOverlay = inlineOverlayFor?.invoke(item),
-                                        onChannel = { onOpenChannel(it) },
-                                    ) { onOpenVideo(item) }
+                                is StreamInfoItem -> {
+                                    val queueable = !item.isShortFormContent && HomeFeed.metaOf(item.url)?.isPlaylist != true
+                                    if (wideResult) {
+                                        SearchWideVideoCard(
+                                            item = item,
+                                            inlineOverlay = inlineOverlayFor?.invoke(item),
+                                            onChannel = { onOpenChannel(it) },
+                                            onPlayNextInQueue = if (queueable && onPlayNextInQueue != null) { { onPlayNextInQueue(item) } } else null,
+                                            onPlayLastInQueue = if (queueable && onPlayLastInQueue != null) { { onPlayLastInQueue(item) } } else null,
+                                        ) { onOpenVideo(item) }
+                                    } else {
+                                        VideoCard(
+                                            item = item,
+                                            roundedThumbnail = false,
+                                            bottomPadding = 16.dp,
+                                            inlineOverlay = inlineOverlayFor?.invoke(item),
+                                            onChannel = { onOpenChannel(it) },
+                                            onPlayNextInQueue = if (queueable && onPlayNextInQueue != null) { { onPlayNextInQueue(item) } } else null,
+                                            onPlayLastInQueue = if (queueable && onPlayLastInQueue != null) { { onPlayLastInQueue(item) } } else null,
+                                        ) { onOpenVideo(item) }
+                                    }
                                 }
                                 is ChannelInfoItem -> SearchChannelCard(
                                     item = item,
@@ -767,6 +913,7 @@ internal fun ColumnScope.FeedGrid(
                                     onClick = { onOpenVideo(item) }
                                 )
                             } else {
+                                val queueable = !item.isShortFormContent && HomeFeed.metaOf(item.url)?.isPlaylist != true
                                 VideoCard(
                                     item = item,
                                     isMembership = isMembershipItem,
@@ -780,7 +927,9 @@ internal fun ColumnScope.FeedGrid(
                                     onHideChannel = if (isFeed && feedState.category == feedState.homeChipTitle && !item.uploaderUrl.isNullOrBlank()) {
                                         { hidden.hideChannel(item.uploaderUrl) }
                                     } else null,
-                                    onChannel = { onOpenChannel(it) }
+                                    onChannel = { onOpenChannel(it) },
+                                    onPlayNextInQueue = if (queueable && onPlayNextInQueue != null) { { onPlayNextInQueue(item) } } else null,
+                                    onPlayLastInQueue = if (queueable && onPlayLastInQueue != null) { { onPlayLastInQueue(item) } } else null,
                                 ) { onOpenVideo(item) }
                             }
                         }
@@ -950,6 +1099,37 @@ internal fun ColumnScope.FeedGrid(
                 )
             }
         }
-        if (isFeed) PullToRefreshDefaults.Indicator(state = refreshState, isRefreshing = refreshingFeed, modifier = Modifier.align(Alignment.TopCenter))
+        if (isFeed) Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .pullToRefreshIndicator(state = refreshState, isRefreshing = refreshingFeed, containerColor = SurfaceElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            if (refreshingFeed) {
+                CircularProgressIndicator(Modifier.size(22.dp), color = TextPrimary, strokeWidth = 2.5.dp)
+            } else {
+                // Ikon refresh berputar dan membesar mengikuti tarikan jari.
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(24.dp).graphicsLayer {
+                        val pull = refreshState.distanceFraction.coerceIn(0f, 1f)
+                        rotationZ = refreshState.distanceFraction * 270f
+                        scaleX = 0.6f + 0.4f * pull
+                        scaleY = 0.6f + 0.4f * pull
+                        alpha = 0.4f + 0.6f * pull
+                    }
+                )
+            }
+        }
+        if (page != null && isChannelView && aboutOpen) {
+            ChannelAboutPage(
+                page = page,
+                bottomPadding = feedContentPadding.calculateBottomPadding(),
+                onBack = { aboutOpen = false },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }

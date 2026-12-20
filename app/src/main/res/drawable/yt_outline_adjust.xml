@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- yt_outline_experimental_adjust_vd_theme_24 dari YouTube 21.46.522: tombol urutkan (Top / Newest) di sheet komentar post. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M9,3a4,4 0,0 0,-3.874 3L3,6a1,1 0,0 0,0 2h2.126a4.002,4.002 0,0 0,7.748 0L21,8a1,1 0,1 0,0 -2h-8.126A4,4 0,0 0,9 3ZM9,5a2,2 0,1 1,0 4,2 2,0 0,1 0,-4ZM15,13a4,4 0,0 0,-3.874 3L3,16a1,1 0,0 0,0 2h8.126a4.002,4.002 0,0 0,7.748 0L21,18a1,1 0,0 0,0 -2h-2.126A4,4 0,0 0,15 13ZM15,15a2,2 0,1 1,0 4,2 2,0 0,1 0,-4Z"/>
+</vector>
